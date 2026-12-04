@@ -6,6 +6,10 @@ MAX_STEPS = 100
 MAX_OUTPUT = 20_000
 
 
+class SandboxLost(Exception):
+    """The Sandbox itself has died, so there is no point telling the agent and carrying on."""
+
+
 def _tool(name, description, *params):
     return {"name": name, "description": description,
             "input_schema": {"type": "object", "required": list(params),
@@ -51,6 +55,8 @@ def _use(sandbox, call):
             code, output = sandbox.run(args["command"])
             return f"exit code {code}\n{output}"
         return f"error: unknown tool {name}"
+    except SandboxLost:
+        raise
     except Exception as error:  # the model gets to see the failure and try something else
         return f"error: {type(error).__name__}: {error}"
 

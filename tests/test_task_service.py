@@ -172,6 +172,14 @@ class TaskServiceTest(unittest.TestCase):
         self.assertIn("exit code 7", task["reason"])
         self.assertIn("no such package", task["reason"])
 
+    def test_editing_a_file_the_setup_script_made_fails_clearly(self):
+        self.commit_setup_script("echo a=1 > local.cfg\n")
+        service, task_id = self.run_task(call("run_command", command="echo b=2 >> local.cfg"), say("done"))
+        task = service.task(task_id)
+        self.assertEqual(task["status"], "failed")
+        self.assertIn("local.cfg", task["reason"])
+        self.assertEqual(self.github.pull_requests, [])
+
     def test_event_log_survives_a_restart_of_the_service(self):
         service, task_id = self.run_task(say("Nothing to do."))
         restarted = self.service()

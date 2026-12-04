@@ -1,7 +1,9 @@
 """The same Task service, with the real Docker Sandbox. Skipped unless Docker and the image are ready."""
 import subprocess
 import unittest
+from unittest import mock
 
+from cloud_agent import docker_sandbox
 from cloud_agent.docker_sandbox import IMAGE, DockerSandbox
 from cloud_agent.fakes import ScriptedProvider
 from cloud_agent.service import TaskService
@@ -42,6 +44,36 @@ class DockerSandboxTest(unittest.TestCase):
         patch = self.github.pull_requests[0]["patch"]
         self.assertIn("notes/crlf.dat", patch)
         self.assertNotIn("installed.txt", patch)
+
+    def test_a_file_differing_only_in_case_is_a_change(self):
+        service, task_id = self.run_task(base.call("write_file", path="Greeting.txt", content="x\n"), base.say("done"))
+        self.assertEqual(service.task(task_id)["status"], "pull_request_opened", service.task(task_id))
+
+    def test_a_sandbox_that_dies_stops_the_task(self):
+        with mock.patch.object(docker_sandbox, "MAX_SECONDS", 3):
+            service, task_id = self.run_task(*[base.call("run_command", command="sleep 6")] * 3, base.say("done"))
+        task = service.task(task_id)
+        self.assertEqual(task["status"], "failed")
+        self.assertIn("Sandbox is gone", task["reason"])
+        self.assertLessEqual(len([e for e in service.events(task_id) if e["type"] == "reply"]), 1)
+
+    def test_oversized_output_and_files_that_never_end_are_cut_off(self):
+        with mock.patch.object(docker_sandbox, "MAX_BYTES", 1000), \
+                mock.patch.object(docker_sandbox, "FILE_TIMEOUT", 2):
+            with DockerSandbox() as sandbox:
+                code, output = sandbox.run("head -c 5000 /dev/zero | tr '\\0' x", workdir="/tmp")
+                self.assertEqual((code, output.count("x") < 1100), (1, True))
+                self.assertIn("output over", output)
+                sandbox.run("mkfifo /tmp/pipe", workdir="/tmp")
+                for path in ("/tmp/pipe", "/dev/zero"):
+                    with self.assertRaises(RuntimeError):
+                        sandbox.read_file(path)
+
+    def test_python_and_pip_work_as_setup_scripts_expect(self):
+        service, task_id = self.run_task(
+            base.call("run_command", command="python -c 'print(2)'; echo $PIP_BREAK_SYSTEM_PACKAGES"),
+            base.say("done"))
+        self.assertEqual(self.outputs(service, task_id), ["exit code 0\n2\n1\n"])
 
     def test_commands_cannot_see_the_hosts_files(self):
         secret = self.tmp / "host-only.txt"

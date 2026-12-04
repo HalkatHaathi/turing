@@ -5,6 +5,7 @@ from .events import EventLog
 
 SETUP_SCRIPT = ".cloud-agent/setup.sh"
 SETUP_TIMEOUT = 600
+GIT_TIMEOUT = 600
 
 
 class TaskService:
@@ -43,8 +44,8 @@ class TaskService:
         with self.new_sandbox() as sandbox:
             with self.github.checkout(repo) as source:
                 sandbox.upload(source)
+            start = _git(sandbox, "rev-parse HEAD").strip()
             self._set_up(task_id, sandbox)
-            # shortcut: if setup and the agent both edit a tracked file, the patch will not apply to HEAD
             _git(sandbox, "add -A")
             base = _git(sandbox, "write-tree").strip()
             self.log.append(task_id, "sandbox_ready", base=base)
@@ -58,6 +59,11 @@ class TaskService:
                 return
             # shortcut: changes are saved only once the loop ends, per-step Checkpoints are ticket 06
             self.log.append(task_id, "changes", patch=patch)
+            # a patch touching what setup changed would not apply to the repository
+            clash = _paths(sandbox, f"{start} {base}") & _paths(sandbox, base)
+            if clash:
+                raise RuntimeError("no pull request: the agent changed files that the setup script "
+                                   f"also changed: {', '.join(sorted(clash))}")
             url = self.github.open_pull_request(
                 repo, branch=f"agent/{task_id}", title=request.strip().split("\n")[0][:72],
                 body=final_reply, patch=patch)
@@ -73,9 +79,16 @@ class TaskService:
             raise RuntimeError(f"{SETUP_SCRIPT} failed with exit code {code}:\n{output}")
 
 
+def _paths(sandbox, revisions):
+    """Files that differ between two trees, or between one tree and what is staged."""
+    cached = "--cached " if " " not in revisions else ""
+    output = _git(sandbox, f"diff {cached}--name-only --no-renames -z {revisions}")
+    return set(filter(None, output.split("\0")))
+
+
 def _git(sandbox, args):
     # stderr is dropped so that git's warnings never become part of a patch
-    code, output = sandbox.run(f"git {args} 2>/dev/null")
+    code, output = sandbox.run(f"git {args} 2>/dev/null", timeout=GIT_TIMEOUT)
     if code:
         raise RuntimeError(f"`git {args}` failed in the sandbox with exit code {code}")
     return output

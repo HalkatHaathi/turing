@@ -7,4 +7,4 @@
 **Status:** ready-for-agent
 
 - [ ] A Task on a test repository opens a real pull request
-- [ ] No GitHub credential enters the Sandbox
+- [ ] No GitHub credential enters the Sandbox, including inside the uploaded .git folder
