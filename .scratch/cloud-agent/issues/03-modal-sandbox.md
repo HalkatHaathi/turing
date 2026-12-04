@@ -4,8 +4,8 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** in progress, awaiting a real Modal run
 
 - [ ] A Task runs inside a Modal Sandbox
 - [ ] The repository setup script runs if present
-- [ ] Current sandbox rates are checked
+- [x] Current sandbox rates are checked (2026-12-04, per second: 0.00003942 USD per physical core, 0.00000667 USD per GiB; Starter credit 30 USD per month)

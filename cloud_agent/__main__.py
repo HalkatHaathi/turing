@@ -1,4 +1,4 @@
-"""Submit a Task against a local git repository, with a scripted Provider and fake GitHub."""
+"""Submit a Task against a local git repository, with a scripted Provider and recorded pull requests."""
 import argparse
 import json
 
@@ -11,14 +11,20 @@ def main():
     parser.add_argument("repo", help="path to a local git repository")
     parser.add_argument("request", help="the Task in plain text")
     parser.add_argument("--script", required=True,
-                        help="JSON list of replies. Its commands run on THIS machine: read it first.")
+                        help="JSON list of replies. With the local Sandbox its commands run on "
+                             "THIS machine: read it first.")
+    parser.add_argument("--sandbox", choices=["local", "modal"], default="local")
     parser.add_argument("--db", default="events.db", help="Event log file")
     args = parser.parse_args()
 
     with open(args.script) as file:
         replies = json.load(file)
+    new_sandbox = LocalSandbox
+    if args.sandbox == "modal":
+        from .modal_sandbox import ModalSandbox  # so local runs need no installed packages
+        new_sandbox = ModalSandbox
     github = RecordingGitHub()
-    service = TaskService(args.db, ScriptedProvider(replies), LocalSandbox, github)
+    service = TaskService(args.db, ScriptedProvider(replies), new_sandbox, github)
     task_id = service.submit(args.repo, args.request)
     for event in service.events(task_id):
         print(json.dumps(event))

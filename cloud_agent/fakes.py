@@ -46,7 +46,7 @@ class LocalSandbox:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content.encode())
 
-    def run(self, command):
+    def run(self, command, timeout=COMMAND_TIMEOUT):
         # a bare environment keeps keys in this process's environment away from commands
         env = {"PATH": os.environ["PATH"], "HOME": str(self.root.parent)}
         # output goes to a file, not a pipe, so a background process cannot stall the command
@@ -56,14 +56,14 @@ class LocalSandbox:
                 stdin=subprocess.DEVNULL, stdout=captured, stderr=subprocess.STDOUT)
             note = b""
             try:
-                process.wait(timeout=COMMAND_TIMEOUT)
+                process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
                 except OSError:
                     process.kill()
                 process.wait()
-                note = f"\nkilled after {COMMAND_TIMEOUT} seconds".encode()
+                note = f"\nkilled after {timeout} seconds".encode()
             captured.seek(0)
             # surrogateescape keeps non-UTF-8 bytes in a patch intact
             return process.returncode, (captured.read() + note).decode("utf-8", "surrogateescape")

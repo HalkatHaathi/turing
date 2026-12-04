@@ -3,6 +3,9 @@ import uuid
 from . import loop
 from .events import EventLog
 
+SETUP_SCRIPT = ".cloud-agent/setup.sh"
+SETUP_TIMEOUT = 600
+
 
 class TaskService:
     """The one public way to submit Tasks and see what happened to them."""
@@ -40,11 +43,14 @@ class TaskService:
         with self.new_sandbox() as sandbox:
             with self.github.checkout(repo) as source:
                 sandbox.upload(source)
-            base = _git(sandbox, "rev-parse HEAD").strip()
+            self._set_up(task_id, sandbox)
+            # shortcut: if setup and the agent both edit a tracked file, the patch will not apply to HEAD
+            _git(sandbox, "add -A")
+            base = _git(sandbox, "write-tree").strip()
             self.log.append(task_id, "sandbox_ready", base=base)
             final_reply = loop.run(task_id, self.log, self.provider, sandbox)
             _git(sandbox, "add -A")
-            # diff against the starting commit so commits made by the agent are included
+            # diff against the tree left by setup, so commits made by the agent are included
             patch = _git(sandbox, f"diff --cached --binary --no-ext-diff --no-textconv {base}")
             if not patch:
                 self.log.append(task_id, "finished", status="no_changes",
@@ -56,6 +62,15 @@ class TaskService:
                 repo, branch=f"agent/{task_id}", title=request.strip().split("\n")[0][:72],
                 body=final_reply, patch=patch)
             self.log.append(task_id, "finished", status="pull_request_opened", pull_request=url)
+
+    def _set_up(self, task_id, sandbox):
+        if sandbox.run(f"test -f {SETUP_SCRIPT}")[0]:
+            return
+        code, output = sandbox.run(f"bash {SETUP_SCRIPT}", timeout=SETUP_TIMEOUT)
+        output = output[-4000:]
+        self.log.append(task_id, "setup", exit_code=code, output=output)
+        if code:
+            raise RuntimeError(f"{SETUP_SCRIPT} failed with exit code {code}:\n{output}")
 
 
 def _git(sandbox, args):

@@ -147,6 +147,31 @@ class TaskServiceTest(unittest.TestCase):
         [changes] = [e for e in self.service().events(task_id) if e["type"] == "changes"]
         self.assertIn("+kept", changes["patch"])
 
+    def commit_setup_script(self, script):
+        (self.repo / ".cloud-agent").mkdir()
+        (self.repo / ".cloud-agent" / "setup.sh").write_text(script)
+        for args in (["add", "-A"],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "setup"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True)
+
+    def test_setup_script_runs_first_and_its_output_stays_out_of_the_pull_request(self):
+        self.commit_setup_script("echo ready > installed.txt\n")
+        service, task_id = self.run_task(
+            call("read_file", path="installed.txt"),
+            call("write_file", path="a.txt", content="a\n"),
+            say("done"),
+        )
+        self.assertEqual(self.outputs(service, task_id)[0], "ready\n")
+        self.assertNotIn("installed.txt", self.github.pull_requests[0]["patch"])
+
+    def test_failing_setup_script_stops_the_task_and_says_why(self):
+        self.commit_setup_script("echo no such package; exit 7\n")
+        service, task_id = self.run_task(say("done"))
+        task = service.task(task_id)
+        self.assertEqual(task["status"], "failed")
+        self.assertIn("exit code 7", task["reason"])
+        self.assertIn("no such package", task["reason"])
+
     def test_event_log_survives_a_restart_of_the_service(self):
         service, task_id = self.run_task(say("Nothing to do."))
         restarted = self.service()

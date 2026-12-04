@@ -23,7 +23,7 @@ A **Teammate** submits a **Task** (a GitHub repository and a plain-text request)
 
 ### Tasks
 8. As a person, I want to submit a repository and a plain-text request, so that the agent can start working.
-9. As a person, I want the repository's setup script run in a Sandbox with Python and Node, so that the project works before the agent changes it.
+9. As a person, I want the repository's setup script (`.cloud-agent/setup.sh`) run in a Sandbox with Python and Node, so that the project works before the agent changes it.
 10. As a person, I want the agent to read `AGENTS.md` or `CLAUDE.md`, so that it follows the repository's conventions.
 11. As a person, I want up to 3 Tasks to run at once and the rest to queue, so that parallel work does not drain our credit.
 12. As a person, I want to see every Teammate's Tasks, so that we know what is in progress.
