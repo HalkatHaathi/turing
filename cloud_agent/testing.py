@@ -11,7 +11,7 @@ TEST_SCRIPT = f"{guards.CONFIG_DIR}test.sh"
 # how one failing test is named by unittest, pytest, go test, TAP and Jest output
 _FAILURES = [re.compile(p, re.MULTILINE) for p in (
     r"^(?:FAIL|ERROR): (.+)$",
-    r"^(?:FAILED|ERROR) ([^\s\[]+(?:\[.*?\](?= - |$))?)",
+    r"^(?:FAILED|ERROR) (?!\()([^\s\[]+(?:\[.*?\](?= - |$))?)",
     r"^\s*--- FAIL: (\S+)",
     r"^\s*not ok \d+ - (.+?)(?: #.*)?$",
     r"^\s*● (.+)$",  # Jest

@@ -102,6 +102,19 @@ exit 1
         self.assertEqual(service.task(task_id)["status"], "failed")
         self.assertIn("+hello world", self.events(service, task_id, "changes")[0]["patch"])
 
+    def test_fixing_one_of_two_old_failures_is_not_a_new_failure(self):
+        # unittest closes with a count, "FAILED (failures=2)", which is not the name of a test
+        suite = """n=0
+grep -q world greeting.txt || { echo "FAIL: greets"; n=$((n+1)); }
+echo "FAIL: old"; n=$((n+1))
+echo "FAILED (failures=$n)"
+exit 1
+"""
+        self.commit(suite_sh=suite)
+        service, task_id = self.run_task(DECLARE, GOOD, say("done"))
+        self.assertEqual(service.task(task_id)["status"], "pull_request_opened", service.task(task_id))
+        self.assertEqual(self.events(service, task_id, "baseline")[0]["failing"], ["greets", "old"])
+
     def test_agent_iterates_until_the_tests_pass(self):
         self.commit(suite_sh=SUITE)
         service, task_id = self.run_task(DECLARE, BAD, say("done"), GOOD, say("Greets the world."))

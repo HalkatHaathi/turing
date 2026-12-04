@@ -4,7 +4,7 @@ Hand it a repository and a task, and get a pull request. Design: [docs/SPEC.md](
 
 ## Status
 
-Done: tickets 01 (core flow), 03 (Docker Sandbox) and 05 (testing rules). In progress: ticket 02 (real model). There is no GitHub yet: pull requests are only recorded.
+Done: tickets 01 (core flow), 03 (Docker Sandbox) and 05 (testing rules). Ticket 02 (real model, OpenAI-compatible) is done too. There is no GitHub yet: pull requests are only recorded.
 
 ## Run
 

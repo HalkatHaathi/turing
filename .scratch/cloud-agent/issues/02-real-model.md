@@ -4,7 +4,7 @@
 
 **Blocked by:** 01, 03 (a real model must not run commands on the Host)
 
-**Status:** in progress, awaiting a run against the real Provider
+**Status:** done (run on 2026-12-04 with recursive/flint-v1.1:free on a throwaway repository)
 
-- [ ] A Task runs with a real model and a person's key and optional base URL
+- [x] A Task runs with a real model and a person's key and optional base URL
 - [x] The key never enters the Sandbox or the Event log
