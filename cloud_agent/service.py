@@ -64,7 +64,8 @@ class TaskService:
             git(sandbox, "add -A")
             base = git(sandbox, "write-tree").strip()
             self.log.append(task_id, "sandbox_ready", base=base)
-            testing = Testing(task_id, self.log, sandbox, base)
+            testing = Testing(task_id, self.log, sandbox, base, start)
+            testing.use_repository_script()
             def save_work():
                 testing.remove_check_tests()
                 return self._save(task_id, sandbox, start, base, patch_since(sandbox, base))

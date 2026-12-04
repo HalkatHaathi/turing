@@ -3,15 +3,18 @@ import posixpath
 import re
 import shlex
 
+from . import guards
 from .git import git, patch_since
 
 TEST_TIMEOUT = 600
-# how one failing test is named by unittest, pytest, go test and TAP output
+TEST_SCRIPT = f"{guards.CONFIG_DIR}test.sh"
+# how one failing test is named by unittest, pytest, go test, TAP and Jest output
 _FAILURES = [re.compile(p, re.MULTILINE) for p in (
     r"^(?:FAIL|ERROR): (.+)$",
     r"^(?:FAILED|ERROR) ([^\s\[]+(?:\[.*?\](?= - |$))?)",
     r"^\s*--- FAIL: (\S+)",
     r"^\s*not ok \d+ - (.+?)(?: #.*)?$",
+    r"^\s*● (.+)$",  # Jest
 )]
 
 
@@ -31,24 +34,40 @@ def failing_tests(output):
 class Testing:
     # shortcut: this state lives in memory, rebuilding it from the Event log is ticket 06
 
-    def __init__(self, task_id, log, sandbox, base):
+    def __init__(self, task_id, log, sandbox, base, start):
         self.task_id, self.log, self.sandbox, self.base = task_id, log, sandbox, base
+        self.start = start  # the repository's own commit, before setup
         self.command = None  # None until declared, "" when the repository has no tests
+        self.from_repository = False
         self.baseline = (0, set())
         self.required = set()
         self.checks = {}  # path -> command
         self.patch = ""
         self.report = ""
 
+    def use_repository_script(self):
+        """A test script committed by the repository owner wins over anything the agent says."""
+        if self.sandbox.run(f"git cat-file -e {self.start}:{TEST_SCRIPT}")[0]:
+            return
+        self._baseline(f"bash {TEST_SCRIPT}")
+        self.from_repository = True
+
     def declare_tests(self, command):
+        if self.from_repository:
+            raise ValueError(f"the test command is set by the repository ({TEST_SCRIPT}): do not declare one")
         if self.command is not None:
             raise ValueError("the tests are already declared")
         if patch_since(self.sandbox, self.base):
             raise ValueError("declare the tests before changing any file: undo your changes first")
         command = command.strip()
         if not command:
+            if guards.has_unit_tests(self.sandbox, self.start):
+                raise ValueError("this repository has test files: find the command that runs them")
             self.command = ""
             return "noted: this repository has no tests"
+        return self._baseline(command)
+
+    def _baseline(self, command):
         code, output = self._run_staged(command)
         self.command, self.baseline = command, (code, failing_tests(output) if code else set())
         self.log.append(self.task_id, "baseline", command=command, exit_code=code,
@@ -125,6 +144,9 @@ class Testing:
         checks = "".join(f"\nTemporary check, passed then removed: `{c}`" for c in self.checks.values())
         if self.command is None:
             return "you changed files without declaring the tests: undo the changes, then call declare_tests"
+        refused = guards.problem(self.sandbox, self.base, self.start)
+        if refused:
+            return refused
         if not self.command:
             if not final_reply.strip():
                 return "this repository has no tests: say what you verified and how"
@@ -146,4 +168,6 @@ class Testing:
                           f"## Pre-existing failures{listed}"
         else:
             self.report = f"## Verification\n`{self.command}` passed.{checks}"
+        if not self.from_repository:
+            self.report += f"\n\nThe test command was chosen by the agent; commit `{TEST_SCRIPT}` to fix it."
         return None

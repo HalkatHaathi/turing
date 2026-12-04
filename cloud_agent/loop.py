@@ -8,7 +8,9 @@ MAX_ATTEMPTS = 5
 MAX_OUTPUT = 20_000
 
 INSTRUCTIONS = """You carry out one task in a repository.
-Before changing any file, find out how its tests are run and call declare_tests (empty command if it has none).
+Before changing any file, find out how its tests are run and call declare_tests (empty command if it has none),
+unless the repository sets the command itself in .cloud-agent/test.sh. Never change files under .cloud-agent/.
+Never remove existing tests.
 If an already failing test belongs to the task, call require_passing for it. Do not fix other failing tests.
 To prove your work with temporary tests, use write_check_test: those files are removed before the pull request.
 If the repository already has unit tests, also add tests for your change to them. If it has none, add none.

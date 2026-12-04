@@ -22,9 +22,11 @@ A repository may provide `.cloud-agent/setup.sh`, which runs before the agent st
 
 ## Testing rules
 
-The agent names the repository's test command before it may write files, and the Host runs it as a baseline. When the agent says it is done, the Host runs its Check tests, removes them, and runs the test command again. A pull request needs a pass, or only failures that already existed; these are listed in it. After 5 failed attempts the work is saved and can be opened as a draft.
+If the repository commits `.cloud-agent/test.sh`, that is its test command. Otherwise the agent names the command before it may write files. The Host runs it as a baseline. When the agent says it is done, the Host runs its Check tests, removes them, and runs the test command again. A pull request needs a pass, or only failures that already existed; these are listed in it. After 5 failed attempts the work is saved and can be opened as a draft.
 
-Limits: failing tests are recognised by name in unittest, pytest, `go test` and TAP output, and any other failing output blocks, as do timed-out, killed, fail-fast and build-failed runs. The Host trusts the command the agent names, including that there are no tests, and does not notice tests the agent deletes, so read the pull request. An already failing test that belongs to the task must be named by the agent. Whether Delivered tests are added is left to the agent.
+The Host also blocks a pull request that deletes test files or leaves fewer tests than before, changes anything under `.cloud-agent/`, changes code in a repository that has unit tests without adding to or editing a test, or adds unit tests to a repository that has none. A repository with test files cannot be declared as having none.
+
+Limits: failing tests are recognised by name in unittest, pytest, `go test`, TAP and Jest output, and any other failing output blocks, as do timed-out, killed, fail-fast and build-failed runs. Test files and test cases are recognised by common naming patterns, so a weakened or skipped test can slip through, and editing a test counts as covering a change. Without `.cloud-agent/test.sh` the agent's choice of command is trusted, and the pull request says so. An already failing test that belongs to the task must be named by the agent.
 
 ## Test
 
