@@ -112,7 +112,7 @@ Terms are in the glossary and reasons in the decision records.
 
 Build order, each stage ending in something that runs:
 
-1. Thin path: command line, one Provider format, Sandbox, Agent loop, Event log, pull request.
+1. Thin path: command line, one Provider format (OpenAI-compatible first), Sandbox, Agent loop, Event log, pull request.
 2. Testing rules.
 3. Recovery: DBOS, Checkpoints, time limits, queue.
 4. Web app: Tailscale identity, Task list, step stream, stop and message, second Provider format, encrypted keys.

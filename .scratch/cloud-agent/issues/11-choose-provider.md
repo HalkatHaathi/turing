@@ -6,6 +6,6 @@
 
 **Status:** ready-for-agent
 
-- [ ] Anthropic and OpenAI-compatible formats with optional base URL
+- [ ] The Anthropic format joins the OpenAI-compatible one, both with optional base URL
 - [ ] Keys are stored encrypted
 - [ ] Provider can be switched on a paused Task

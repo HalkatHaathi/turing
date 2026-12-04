@@ -4,7 +4,7 @@ Hand it a repository and a task, and get a pull request. Design: [docs/SPEC.md](
 
 ## Status
 
-Done: tickets 01 (core flow), 03 (Docker Sandbox) and 05 (testing rules). There is no real model or GitHub yet: replies are scripted and pull requests are only recorded.
+Done: tickets 01 (core flow), 03 (Docker Sandbox) and 05 (testing rules). In progress: ticket 02 (real model). There is no GitHub yet: pull requests are only recorded.
 
 ## Run
 
@@ -17,6 +17,14 @@ python3.13 -m venv .venv
 ```bash
 .venv/bin/python -m cloud_agent /path/to/a/git/repo "Say hello" --script smoke/docker-replies.json
 ```
+
+With a real model instead of a script, copy `.env.example` to `.env`, add your key and model (any OpenAI-compatible server that supports tool calls), and leave out `--script`:
+
+```bash
+.venv/bin/python -m cloud_agent /path/to/a/git/repo "Fix the typo in the README"
+```
+
+The model receives your task and whatever it reads in the repository. Check your Provider's data policy before using private code, especially with free models.
 
 A repository may provide `.cloud-agent/setup.sh`, which runs before the agent starts.
 

@@ -1,0 +1,122 @@
+"""The real Provider, driven through the Task service against a stand-in server on this machine."""
+import contextlib
+import io
+import json
+import sys
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
+
+from cloud_agent.__main__ import main
+from cloud_agent.fakes import LocalSandbox
+from cloud_agent.provider import OpenAIProvider, read_env
+from cloud_agent.service import TaskService
+
+from . import test_task_service as base
+
+KEY = "test-key-123"
+
+
+def reply(content=None, **calls):
+    tool_calls = [{"id": name, "type": "function", "function": {"name": name, "arguments": arguments}}
+                  for name, arguments in calls.items()]
+    return 200, {"choices": [{"message": {"content": content, "tool_calls": tool_calls}}]}
+
+
+class ProviderTest(unittest.TestCase):
+    setUp_repo = base.TaskServiceTest.setUp
+
+    def setUp(self):
+        self.setUp_repo()
+        self.requests, self.responses = [], []
+        test = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                test.requests.append((self.path, self.headers["Authorization"], body))
+                status, answer = test.responses.pop(0)
+                self.send_response(status)
+                if status in (301, 302, 307):
+                    self.send_header("Location", answer)
+                    answer = {}
+                self.end_headers()
+                self.wfile.write(json.dumps(answer).encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}/v1"
+
+    def run_task(self, *responses):
+        self.responses = list(responses)
+        provider = OpenAIProvider(KEY, "some/model:free", self.url, sleep=lambda seconds: None)
+        service = TaskService(self.tmp / "events.db", provider, LocalSandbox, self.github)
+        task_id = service.submit(str(self.repo), "Greet the world")
+        return service, task_id, service.task(task_id)
+
+    def test_a_task_runs_against_an_openai_compatible_server(self):
+        _, _, task = self.run_task(
+            reply(declare_tests='{"command": ""}'),
+            reply(write_file='{"path": "greeting.txt", "content": "hello world\\n"}'),
+            reply("Greeted the world."))
+        self.assertEqual(task["status"], "pull_request_opened", task)
+        path, authorization, first = self.requests[0]
+        self.assertEqual((path, authorization), ("/v1/chat/completions", f"Bearer {KEY}"))
+        self.assertEqual(first["model"], "some/model:free")
+        self.assertEqual([m["role"] for m in first["messages"]], ["system", "user"])
+        self.assertIn("write_file", [t["function"]["name"] for t in first["tools"]])
+        asked, answered = self.requests[2][2]["messages"][-2:]
+        self.assertEqual(json.loads(asked["tool_calls"][0]["function"]["arguments"])["path"], "greeting.txt")
+        self.assertEqual(answered, {"role": "tool", "tool_call_id": "write_file", "content": "written"})
+
+    def test_unreadable_arguments_are_reported_to_the_model(self):
+        service, task_id, _ = self.run_task(reply(read_file="{not json"), reply("gave up"))
+        [result] = [e for e in service.events(task_id) if e["type"] == "tool_result"]
+        self.assertTrue(result["output"].startswith("error:"), result)
+
+    def test_rate_limits_are_retried(self):
+        _, _, task = self.run_task((429, {}), (503, {}), reply("nothing to do"))
+        self.assertEqual(task["status"], "no_changes", task)
+
+    def test_a_refused_key_fails_the_task_without_recording_the_key(self):
+        service, task_id, task = self.run_task((401, {"error": {"message": f"bad key {KEY}"}}))
+        self.assertEqual(task["status"], "failed")
+        self.assertIn("401", task["reason"])
+        self.assertNotIn(KEY, json.dumps(service.events(task_id)))
+
+    def test_an_error_inside_a_successful_response_fails_the_task(self):
+        _, _, task = self.run_task((200, {"error": {"message": "model overloaded"}}))
+        self.assertIn("model overloaded", task["reason"])
+
+    def test_the_key_is_not_forwarded_to_a_redirect(self):
+        _, _, task = self.run_task((307, "http://127.0.0.1:9/elsewhere"))
+        self.assertIn("307", task["reason"])
+
+    def test_the_key_is_not_sent_unencrypted_across_a_network(self):
+        with self.assertRaises(ValueError):
+            OpenAIProvider(KEY, "m", "http://example.test/v1")
+
+    def test_env_file_is_read_and_the_environment_wins(self):
+        env = self.tmp / ".env"
+        env.write_text('# comment\nCLOUD_AGENT_MODEL=from-file\nexport CLOUD_AGENT_API_KEY="quoted"\n')
+        with mock.patch.dict("os.environ", {"CLOUD_AGENT_MODEL": "from-environment"}):
+            settings = read_env(env)
+        self.assertEqual((settings["CLOUD_AGENT_MODEL"], settings["CLOUD_AGENT_API_KEY"]),
+                         ("from-environment", "quoted"))
+
+    def test_a_real_model_is_never_run_without_isolation(self):
+        argv = ["cloud_agent", str(self.repo), "x", "--sandbox", "local"]
+        with mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()) as errors:
+            with self.assertRaises(SystemExit):
+                main()
+        self.assertIn("isolation", errors.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
