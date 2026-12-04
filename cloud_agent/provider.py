@@ -1,4 +1,5 @@
 """A real Provider speaking the OpenAI chat format (OpenRouter, OpenAI, Ollama and others)."""
+import http.client
 import json
 import os
 import time
@@ -7,9 +8,11 @@ import urllib.parse
 import urllib.request
 
 TIMEOUT = 300
-# shortcut: a few fixed retries for rate limits and server faults, resuming a paused Task is ticket 06
+# shortcut: a few fixed retries for passing faults, resuming a paused Task is ticket 06
 RETRIES = 4
-RETRY_STATUS = {429, 500, 502, 503, 504}
+# answers that stopped for these reasons are incomplete, however finished they read
+INCOMPLETE = ("length", "content_filter", "error")
+LOCAL = ("localhost", "127.0.0.1", "::1")
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -21,13 +24,26 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 class OpenAIProvider:
     def __init__(self, api_key, model, base_url, sleep=time.sleep):
         url = urllib.parse.urlsplit(base_url)
-        if url.scheme != "https" and url.hostname not in ("localhost", "127.0.0.1", "::1"):
+        local = url.hostname in LOCAL
+        if url.scheme != "https" and not local:
             raise ValueError("the base URL must use https, except for a server on this machine")
+        api_key = api_key.strip()
+        if not all("!" <= char <= "~" for char in api_key):
+            raise ValueError("the API key contains spaces or unprintable characters")
         self.api_key, self.model, self.sleep = api_key, model, sleep
         self.url = base_url.rstrip("/") + "/chat/completions"
-        self.opener = urllib.request.build_opener(_NoRedirect)
+        # a proxy would receive the key in the clear on its way to a local server
+        self.opener = urllib.request.build_opener(
+            _NoRedirect, *([urllib.request.ProxyHandler({})] if local else []))
 
     def complete(self, messages, tools):
+        try:
+            return self._complete(messages, tools)
+        except Exception as error:  # the one way out, so that no error can carry the key
+            raise RuntimeError(self._redact(str(error) if isinstance(error, RuntimeError)
+                                            else f"{type(error).__name__}: {error}")) from None
+
+    def _complete(self, messages, tools):
         answer = self._post({
             "model": self.model,
             "messages": [_to_openai(m) for m in messages],
@@ -35,24 +51,38 @@ class OpenAIProvider:
                 "name": t["name"], "description": t["description"], "parameters": t["input_schema"]}}
                 for t in tools],
         })
-        if not answer.get("choices"):
-            raise RuntimeError(self._redact(f"the Provider returned no answer: {json.dumps(answer)[:500]}"))
-        message = answer["choices"][0]["message"]
-        return {"text": message.get("content") or "",
-                "tool_calls": [_from_openai(call, i) for i, call in enumerate(message.get("tool_calls") or [])]}
+        try:
+            choice = answer["choices"][0]
+            if choice.get("finish_reason") in INCOMPLETE:
+                raise RuntimeError(f"the Provider's answer is incomplete: {choice['finish_reason']}")
+            message = choice["message"]
+            return {"text": _text(message.get("content")),
+                    "tool_calls": [_from_openai(c, i) for i, c in enumerate(message.get("tool_calls") or [])]}
+        except (AttributeError, IndexError, KeyError, TypeError):
+            shown = self._redact(json.dumps(answer))[:500]
+            raise RuntimeError(f"the Provider's answer could not be read: {shown}") from None
 
     def _post(self, body):
         request = urllib.request.Request(self.url, json.dumps(body).encode(), {
             "Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"})
         for attempt in range(RETRIES):
+            retry_after = None
             try:
                 with self.opener.open(request, timeout=TIMEOUT) as response:
                     return json.load(response)
             except urllib.error.HTTPError as error:
-                detail = error.read().decode(errors="replace")[:500]
-                if error.code not in RETRY_STATUS or attempt == RETRIES - 1:
-                    raise RuntimeError(self._redact(f"the Provider answered {error.code}: {detail}")) from None
-                self.sleep(_wait(error.headers.get("Retry-After"), attempt))
+                # redact before shortening, or a key lying across the cut survives in part
+                with error:
+                    detail = self._redact(error.read().decode(errors="replace"))[:500]
+                problem = f"the Provider answered {error.code}: {detail}"
+                if not (error.code in (408, 429) or error.code >= 500):
+                    raise RuntimeError(problem) from None
+                retry_after = error.headers.get("Retry-After")
+            except (OSError, http.client.HTTPException, ValueError) as error:
+                problem = f"the Provider could not be reached or read: {type(error).__name__}: {error}"
+            if attempt < RETRIES - 1:
+                self.sleep(_wait(retry_after, attempt))
+        raise RuntimeError(problem)
 
     def _redact(self, text):
         return text.replace(self.api_key, "[key]") if self.api_key else text
@@ -60,9 +90,16 @@ class OpenAIProvider:
 
 def _wait(retry_after, attempt):
     try:
-        return min(float(retry_after), 60)
+        seconds = float(retry_after)
     except (TypeError, ValueError):
-        return 5 * 2 ** attempt
+        seconds = -1
+    return min(seconds, 60) if seconds >= 0 else 5 * 2 ** attempt
+
+
+def _text(content):
+    if isinstance(content, list):  # some servers answer in parts
+        return "".join(part.get("text", "") for part in content)
+    return content or ""
 
 
 def _to_openai(message):
@@ -78,22 +115,27 @@ def _to_openai(message):
 def _from_openai(call, index):
     raw = call["function"].get("arguments") or "{}"
     try:
-        arguments = json.loads(raw)
-    except ValueError:
+        arguments = raw if isinstance(raw, dict) else json.loads(raw)
+    except (TypeError, ValueError):
         arguments = None
     if not isinstance(arguments, dict):
         arguments = {"unreadable_arguments": raw}  # the tool then fails and the model is told
-    return {"id": call.get("id") or f"call-{time.time_ns()}-{index}",
+    return {"id": str(call.get("id") or f"call-{time.time_ns()}-{index}"),
             "name": call["function"]["name"], "input": arguments}
 
 
 def read_env(path):
-    """Settings from a .env file; real environment variables win. Nothing is exported."""
+    """Settings from a .env file; real environment variables win unless empty. Nothing is exported."""
     settings = {}
     if os.path.exists(path):
-        with open(path) as file:
+        with open(path, encoding="utf-8-sig") as file:
             for line in file:
                 name, found, value = line.strip().removeprefix("export ").partition("=")
                 if found and not name.startswith("#"):
-                    settings[name.strip()] = value.strip().strip("\"'")
-    return {**settings, **os.environ}
+                    value = value.strip()
+                    if value[:1] in ("'", '"'):
+                        value = value[1:].partition(value[0])[0]
+                    else:
+                        value = value.partition(" #")[0].strip()
+                    settings[name.strip()] = value
+    return {**settings, **{name: value for name, value in os.environ.items() if value}}

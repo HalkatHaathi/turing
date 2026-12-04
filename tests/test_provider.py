@@ -10,7 +10,7 @@ from unittest import mock
 
 from cloud_agent.__main__ import main
 from cloud_agent.fakes import LocalSandbox
-from cloud_agent.provider import OpenAIProvider, read_env
+from cloud_agent.provider import OpenAIProvider, _wait, read_env
 from cloud_agent.service import TaskService
 
 from . import test_task_service as base
@@ -37,6 +37,9 @@ class ProviderTest(unittest.TestCase):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 test.requests.append((self.path, self.headers["Authorization"], body))
                 status, answer = test.responses.pop(0)
+                if status == 0:  # drop the connection without answering
+                    self.close_connection = True
+                    return
                 self.send_response(status)
                 if status in (301, 302, 307):
                     self.send_header("Location", answer)
@@ -97,6 +100,69 @@ class ProviderTest(unittest.TestCase):
     def test_the_key_is_not_forwarded_to_a_redirect(self):
         _, _, task = self.run_task((307, "http://127.0.0.1:9/elsewhere"))
         self.assertIn("307", task["reason"])
+
+    def test_a_cut_off_answer_is_not_taken_as_done(self):
+        cut = (200, {"choices": [{"finish_reason": "length", "message": {"content": "I will now"}}]})
+        _, _, task = self.run_task(reply(declare_tests='{"command": ""}'),
+                                   reply(write_file='{"path": "a.txt", "content": "a"}'), cut)
+        self.assertEqual(task["status"], "failed", task)
+        self.assertIn("length", task["reason"])
+        self.assertEqual(self.github.pull_requests, [])
+
+    def test_a_key_cut_by_shortening_an_error_does_not_leak(self):
+        service, task_id, _ = self.run_task((401, {"error": "x" * 480 + KEY}))
+        self.assertNotIn(KEY[:6], json.dumps(service.events(task_id)))
+
+    def test_a_key_with_stray_whitespace_is_trimmed_and_a_broken_one_refused_without_echo(self):
+        self.assertEqual(OpenAIProvider(f" {KEY}\n", "m", self.url).api_key, KEY)
+        with self.assertRaises(ValueError) as caught:
+            OpenAIProvider("abc\ndef", "m", self.url)
+        self.assertNotIn("abc", str(caught.exception))
+
+    def test_a_local_server_is_not_reached_through_a_proxy(self):
+        with mock.patch.dict("os.environ", {"http_proxy": "http://127.0.0.1:9", "no_proxy": ""}):
+            _, _, task = self.run_task(reply("nothing to do"))
+        self.assertEqual(task["status"], "no_changes", task)
+
+    def test_network_faults_are_retried(self):
+        _, _, task = self.run_task((0, None), (529, {}), (408, {}), reply("nothing to do"))
+        self.assertEqual(task["status"], "no_changes", task)
+
+    def test_unusual_answers(self):
+        _, _, task = self.run_task(
+            (200, {"choices": [{"message": {"content": None, "tool_calls": [
+                {"id": 7, "function": {"name": "declare_tests", "arguments": {"command": ""}}}]}}]}),
+            reply([{"type": "text", "text": "nothing "}, {"type": "text", "text": "to do"}]))
+        self.assertEqual((task["status"], task["reason"]), ("no_changes", "nothing to do"))
+        for broken in ([], {"choices": [{}]}, {"choices": [{"message": {"tool_calls": [{}]}}]}):
+            with self.subTest(broken):
+                _, _, task = self.run_task((200, broken))
+                self.assertIn("could not be read", task["reason"])
+
+    def test_odd_retry_delays_are_survived(self):
+        waits = []
+        self.responses = [(429, {}), reply("ok")]
+        provider = OpenAIProvider(KEY, "m", self.url, sleep=waits.append)
+        for header in ("-1", "nan", "9999"):
+            self.assertTrue(0 <= _wait(header, 0) <= 60, header)
+        provider.complete([], [])
+
+    def test_env_file_tolerates_a_bom_comments_and_empty_variables(self):
+        env = self.tmp / ".env"
+        env.write_bytes(b'\xef\xbb\xbfCLOUD_AGENT_API_KEY=abc # mine\nCLOUD_AGENT_MODEL="a#b"\n')
+        with mock.patch.dict("os.environ", {"CLOUD_AGENT_API_KEY": ""}):
+            settings = read_env(env)
+        self.assertEqual((settings["CLOUD_AGENT_API_KEY"], settings["CLOUD_AGENT_MODEL"]), ("abc", "a#b"))
+
+    def test_a_bad_base_url_is_explained_without_a_traceback(self):
+        env = self.tmp / ".env"
+        env.write_text("CLOUD_AGENT_API_KEY=k\nCLOUD_AGENT_MODEL=m\nCLOUD_AGENT_BASE_URL=http://example.test\n")
+        argv = ["cloud_agent", str(self.repo), "x", "--env-file", str(env)]
+        with mock.patch.dict("os.environ", {}, clear=False), mock.patch.object(sys, "argv", argv), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            with self.assertRaises(SystemExit):
+                main()
+        self.assertIn("https", errors.getvalue())
 
     def test_the_key_is_not_sent_unencrypted_across_a_network(self):
         with self.assertRaises(ValueError):

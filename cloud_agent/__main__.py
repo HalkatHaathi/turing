@@ -31,8 +31,11 @@ def main():
         missing = [n for n in ("CLOUD_AGENT_API_KEY", "CLOUD_AGENT_MODEL") if not settings.get(n)]
         if missing:
             parser.error(f"set {' and '.join(missing)} in {args.env_file} (see .env.example)")
-        provider = OpenAIProvider(settings["CLOUD_AGENT_API_KEY"], settings["CLOUD_AGENT_MODEL"],
-                                  settings.get("CLOUD_AGENT_BASE_URL") or DEFAULT_BASE_URL)
+        try:
+            provider = OpenAIProvider(settings["CLOUD_AGENT_API_KEY"], settings["CLOUD_AGENT_MODEL"],
+                                      settings.get("CLOUD_AGENT_BASE_URL") or DEFAULT_BASE_URL)
+        except ValueError as error:
+            parser.error(str(error))
 
     new_sandbox = DockerSandbox if args.sandbox == "docker" else LocalSandbox
     github = RecordingGitHub()
