@@ -27,8 +27,11 @@ class TaskService:
         return self.log.read(task_id)
 
     def task(self, task_id):
+        events = self.events(task_id)
+        if not events:
+            raise KeyError(f"no Task {task_id}")
         task = {"status": "running", "reason": None, "pull_request": None}
-        for event in self.events(task_id):
+        for event in events:
             if event["type"] == "finished":
                 task.update({k: v for k, v in event.items() if k != "type"})
         return task
@@ -38,20 +41,26 @@ class TaskService:
             with self.github.checkout(repo) as source:
                 sandbox.upload(source)
             base = _git(sandbox, "rev-parse HEAD").strip()
-            summary = loop.run(task_id, self.log, self.provider, sandbox)
+            self.log.append(task_id, "sandbox_ready", base=base)
+            final_reply = loop.run(task_id, self.log, self.provider, sandbox)
+            _git(sandbox, "add -A")
             # diff against the starting commit so commits made by the agent are included
-            patch = _git(sandbox, f"add -A && git diff --cached --binary {base}")
+            patch = _git(sandbox, f"diff --cached --binary --no-ext-diff --no-textconv {base}")
             if not patch:
-                self.log.append(task_id, "finished", status="no_changes", reason=summary)
+                self.log.append(task_id, "finished", status="no_changes",
+                                reason=final_reply or "the agent made no changes")
                 return
+            # shortcut: changes are saved only once the loop ends, per-step Checkpoints are ticket 06
+            self.log.append(task_id, "changes", patch=patch)
             url = self.github.open_pull_request(
                 repo, branch=f"agent/{task_id}", title=request.strip().split("\n")[0][:72],
-                body=summary, patch=patch)
+                body=final_reply, patch=patch)
             self.log.append(task_id, "finished", status="pull_request_opened", pull_request=url)
 
 
 def _git(sandbox, args):
-    code, output = sandbox.run(f"git {args}")
+    # stderr is dropped so that git's warnings never become part of a patch
+    code, output = sandbox.run(f"git {args} 2>/dev/null")
     if code:
-        raise RuntimeError(f"git failed in the sandbox: {output.strip()}")
+        raise RuntimeError(f"`git {args}` failed in the sandbox with exit code {code}")
     return output

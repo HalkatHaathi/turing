@@ -28,8 +28,15 @@ def run(task_id, log, provider, sandbox):
             return reply["text"]
         for call in reply["tool_calls"]:
             log.append(task_id, "tool_started", id=call["id"])
-            log.append(task_id, "tool_result", id=call["id"], output=_use(sandbox, call)[:MAX_OUTPUT])
+            log.append(task_id, "tool_result", id=call["id"], output=_cut(_use(sandbox, call)))
     raise RuntimeError(f"the agent did not finish within {MAX_STEPS} steps")
+
+
+def _cut(output):
+    # the agent must know, or it may rewrite a file from only its beginning
+    if len(output) <= MAX_OUTPUT:
+        return output
+    return f"{output[:MAX_OUTPUT]}\n[cut: {len(output) - MAX_OUTPUT} more characters not shown]"
 
 
 def _use(sandbox, call):

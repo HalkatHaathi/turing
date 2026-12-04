@@ -39,27 +39,34 @@ class LocalSandbox:
         subprocess.run(["cp", "-R", f"{source}/.", str(self.root)], check=True)
 
     def read_file(self, path):
-        return self._inside(path).read_text()
+        return self._inside(path).read_bytes().decode()  # bytes keep line endings as they are
 
     def write_file(self, path, content):
         target = self._inside(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content)
+        target.write_bytes(content.encode())
 
     def run(self, command):
         # a bare environment keeps keys in this process's environment away from commands
         env = {"PATH": os.environ["PATH"], "HOME": str(self.root.parent)}
-        process = subprocess.Popen(
-            command, shell=True, cwd=self.root, env=env, start_new_session=True,
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        try:
-            output, _ = process.communicate(timeout=COMMAND_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            output, _ = process.communicate()
-            output += f"\nkilled after {COMMAND_TIMEOUT} seconds".encode()
-        # surrogateescape keeps non-UTF-8 bytes in a patch intact
-        return process.returncode, output.decode("utf-8", "surrogateescape")
+        # output goes to a file, not a pipe, so a background process cannot stall the command
+        with tempfile.TemporaryFile() as captured:
+            process = subprocess.Popen(
+                command, shell=True, cwd=self.root, env=env, start_new_session=True,
+                stdin=subprocess.DEVNULL, stdout=captured, stderr=subprocess.STDOUT)
+            note = b""
+            try:
+                process.wait(timeout=COMMAND_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except OSError:
+                    process.kill()
+                process.wait()
+                note = f"\nkilled after {COMMAND_TIMEOUT} seconds".encode()
+            captured.seek(0)
+            # surrogateescape keeps non-UTF-8 bytes in a patch intact
+            return process.returncode, (captured.read() + note).decode("utf-8", "surrogateescape")
 
     def _inside(self, path):
         target = (self.root / path).resolve()
@@ -81,7 +88,7 @@ class RecordingGitHub:
             yield tmp
 
     def open_pull_request(self, repo, branch, title, body, patch):
-        url = f"fake://pull/{len(self.pull_requests) + 1}"
+        url = f"fake://pull/{branch}"
         self.pull_requests.append(
             {"url": url, "repo": repo, "branch": branch, "title": title, "body": body, "patch": patch})
         return url

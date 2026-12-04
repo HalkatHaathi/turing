@@ -1,5 +1,6 @@
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -103,11 +104,54 @@ class TaskServiceTest(unittest.TestCase):
         self.assertEqual(service.task(task_id)["status"], "failed")
         self.assertIn("100 steps", service.task(task_id)["reason"])
 
+    def test_git_warnings_are_not_mistaken_for_changes(self):
+        self.run_task(
+            call("run_command", command="echo '*.txt eol=lf' > .git/info/attributes && "
+                 "printf 'hello\\r\\n' > greeting.txt"),
+            say("done"),
+        )
+        self.assertEqual(self.github.pull_requests, [])
+
+    def test_line_endings_survive_a_read_and_write(self):
+        service, task_id = self.run_task(
+            call("run_command", command="printf 'a\\r\\nb\\r\\n' > crlf.dat"),
+            call("read_file", path="crlf.dat"),
+            say("done"),
+        )
+        self.assertEqual(self.outputs(service, task_id)[1], "a\r\nb\r\n")
+
+    def test_long_output_says_it_was_cut(self):
+        service, task_id = self.run_task(
+            call("write_file", path="big.txt", content="x" * 25_000),
+            call("read_file", path="big.txt"),
+            say("done"),
+        )
+        self.assertTrue(self.outputs(service, task_id)[1].endswith("[cut: 5000 more characters not shown]"))
+
+    def test_a_background_process_does_not_stall_a_command(self):
+        started = time.monotonic()
+        service, task_id = self.run_task(call("run_command", command="sleep 5 & echo hi"), say("done"))
+        self.assertLess(time.monotonic() - started, 4)
+        self.assertEqual(self.outputs(service, task_id), ["exit code 0\nhi\n"])
+
+    def test_silent_agent_still_gets_a_reason(self):
+        service, task_id = self.run_task(say(""))
+        self.assertEqual(service.task(task_id)["reason"], "the agent made no changes")
+
+    def test_unknown_task_is_an_error(self):
+        with self.assertRaises(KeyError):
+            self.service().task("nope")
+
+    def test_changes_are_kept_in_the_event_log(self):
+        service, task_id = self.run_task(call("write_file", path="a.txt", content="kept\n"), say("done"))
+        [changes] = [e for e in self.service().events(task_id) if e["type"] == "changes"]
+        self.assertIn("+kept", changes["patch"])
+
     def test_event_log_survives_a_restart_of_the_service(self):
         service, task_id = self.run_task(say("Nothing to do."))
         restarted = self.service()
         self.assertEqual(restarted.events(task_id), service.events(task_id))
-        self.assertEqual([e["type"] for e in restarted.events(task_id)], ["submitted", "reply", "finished"])
+        self.assertEqual([e["type"] for e in restarted.events(task_id)], ["submitted", "sandbox_ready", "reply", "finished"])
 
 
 if __name__ == "__main__":

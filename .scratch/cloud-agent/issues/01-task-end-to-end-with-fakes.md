@@ -4,10 +4,10 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A Task submitted with a repository and request produces a recorded pull request containing the agent's changes
-- [ ] The agent can read files, write files and run commands
-- [ ] Every step is in the append-only Event log and survives a restart of the service
-- [ ] A Provider failure or a run with no changes opens no pull request and says why
-- [ ] Tests drive the Task service interface only
+- [x] A Task submitted with a repository and request produces a recorded pull request containing the agent's changes
+- [x] The agent can read files, write files and run commands
+- [x] Every step is in the append-only Event log and survives a restart of the service
+- [x] A Provider failure or a run with no changes opens no pull request and says why
+- [x] Tests drive the Task service interface only
