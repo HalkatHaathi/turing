@@ -1,6 +1,6 @@
 # Spec: cloud coding agent, version 1
 
-Status: ready-for-agent (testing seam awaiting confirmation). Not yet published to an issue tracker.
+Status: ready-for-agent. Tickets live in `.scratch/cloud-agent/issues/`; not published to an issue tracker.
 
 ## Problem Statement
 
@@ -20,6 +20,7 @@ A **Teammate** submits a **Task** (a GitHub repository and a plain-text request)
 5. As a person, I want to set a base URL, so that I can use routers or local model servers.
 6. As a person, I want my API key stored encrypted and kept out of the Sandbox, so that repository code cannot read it.
 7. As the Host owner, I want to connect repositories through a GitHub App, so that access can grow without being rebuilt.
+50. As the Host owner, I want Sandboxes unable to reach my computer or local network while keeping internet access, so that untrusted code cannot touch my own services.
 
 ### Tasks
 8. As a person, I want to submit a repository and a plain-text request, so that the agent can start working.
@@ -86,16 +87,16 @@ A **Teammate** submits a **Task** (a GitHub repository and a plain-text request)
 - Editor and terminal are `code-server`, served through the Host with no separate password; the underlying Sandbox address must not be usable without a Host-held secret.
 - In Review mode, edits are written immediately and approval is not blocking. Risky commands block.
 - Risky means destroying data or deleting anything that existed before the Task. The list is editable and catches mistakes; it is not a security boundary.
-- Sandbox network access is open.
+- Sandboxes have open internet access and no route to the Host or to private networks (including the local network and Tailscale addresses). IPv6 is off, and they use public DNS resolvers. The rules are set from outside the Sandbox, which has no right to change them.
 - No per-task token limit. Nothing is remembered between Tasks.
 
 ## Testing Decisions
 
 - A good test drives a Task from outside and asserts on what a person or GitHub would see: events, Task state, the pull request. It does not assert on internal calls or prompts.
-- **Proposed seam (to confirm):** the Task service interface, with fakes only for the three external systems: Provider (scripted replies), Sandbox (a local temporary directory) and GitHub (records pushes and pull requests). The Event log and DBOS run for real.
+- **Seam:** the Task service interface, with fakes only for the three external systems: Provider (scripted replies), Sandbox (a local temporary directory) and GitHub (records pushes and pull requests). The Event log and DBOS run for real.
 - Through that seam: the core flow, testing rules, Risky command blocking, review rejection, time limits (with a controllable clock), resume after a killed process, and queueing.
 - A manual smoke run against real Docker, GitHub and a Provider covers what fakes cannot, including the Live view.
-- Prior art: none; the project has no code yet.
+- The Docker Sandbox is additionally tested for real, through the same interface or directly for isolation; those tests are skipped when Docker or the image is missing.
 
 ## Out of Scope
 
@@ -114,4 +115,4 @@ Build order, each stage ending in something that runs:
 5. Approvals: Risky commands, Review mode, Change summaries.
 6. Workspace: editor, terminal, browser.
 
-To verify early: publishing container ports to the Host only; keeping Sandboxes from reaching services on the Host and local network; DBOS behaviour for a step interrupted midway; Tailscale identity headers; how many Sandboxes the Host's memory can carry.
+To verify early: publishing container ports to the Host only; DBOS behaviour for a step interrupted midway; Tailscale identity headers; how many Sandboxes the Host's memory can carry.

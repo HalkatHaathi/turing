@@ -8,4 +8,4 @@ We first chose Modal for its free monthly credit and dropped it before it ever r
 
 ## Consequences
 
-A container is weaker isolation than a separate machine, Sandboxes compete for the Host's memory and processor, and with open network access they may reach services on the Host and its local network.
+A container is weaker isolation than a separate machine, and Sandboxes compete for the Host's memory and processor. Open network access would also expose services on the Host and its local network, so each Sandbox gets firewall rules that allow the internet and reject private address ranges; a Host with a public IPv4 address would need that address added.

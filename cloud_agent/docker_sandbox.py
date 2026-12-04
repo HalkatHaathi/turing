@@ -12,7 +12,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \\
     ca-certificates curl git python3 python3-pip python3-venv && rm -rf /var/lib/apt/lists/*
 RUN ln -s /usr/bin/python3 /usr/local/bin/python
 ENV PIP_BREAK_SYSTEM_PACKAGES=1
+RUN apt-get update && apt-get install -y --no-install-recommends iptables && rm -rf /var/lib/apt/lists/*
 """
+# private, link-local, shared (Tailscale) and other non-internet ranges: the Host and its networks
+BLOCKED = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+           "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4")
+# the usual resolver sits on a blocked address
+DNS = ("1.1.1.1", "8.8.8.8")
+# shortcut: a network that gives the Host a public IPv4 address would need that address blocked too
+_FIREWALL = ("set -e; iptables -A OUTPUT -o lo -j ACCEPT; "
+             "iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT; "
+             'for range in "$@"; do iptables -A OUTPUT -d "$range" -j REJECT; done')
 # the tag follows the recipe, so a changed recipe is never served by a stale image
 IMAGE = f"cloud-agent-sandbox:{hashlib.sha256(DOCKERFILE.encode()).hexdigest()[:12]}"
 ROOT = "/workspace/repo"
@@ -42,7 +52,14 @@ class DockerSandbox:
                 "run", "--detach", "--rm", "--init", "--name", self.name, "--workdir", ROOT,
                 "--cpus", CPUS, "--memory", MEMORY, "--pids-limit", "1024",
                 "--cap-drop", "ALL", *[f"--cap-add={c}" for c in CAPABILITIES],
-                "--security-opt", "no-new-privileges", IMAGE, "sleep", str(MAX_SECONDS)))
+                "--security-opt", "no-new-privileges",
+                *[f"--dns={server}" for server in DNS], "--sysctl", "net.ipv6.conf.all.disable_ipv6=1",
+                IMAGE, "sleep", str(MAX_SECONDS)))
+            # a short-lived helper sets the rules: the Sandbox itself never gets the right to change them
+            _check(_docker(
+                "run", "--rm", "--network", f"container:{self.name}",
+                "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", IMAGE,
+                "sh", "-c", _FIREWALL, "sh", *BLOCKED))
         except BaseException:
             self.__exit__()
             raise

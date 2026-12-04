@@ -1,5 +1,8 @@
 """The same Task service, with the real Docker Sandbox. Skipped unless Docker and the image are ready."""
+import functools
+import http.server
 import subprocess
+import threading
 import unittest
 from unittest import mock
 
@@ -74,6 +77,36 @@ class DockerSandboxTest(unittest.TestCase):
             base.call("run_command", command="python -c 'print(2)'; echo $PIP_BREAK_SYSTEM_PACKAGES"),
             base.say("done"))
         self.assertEqual(self.outputs(service, task_id), ["exit code 0\n2\n1\n"])
+
+    def test_the_host_and_local_network_are_unreachable_but_the_internet_is_not(self):
+        # serves an empty directory: it listens on every interface while the test runs
+        empty = self.tmp / "empty"
+        empty.mkdir()
+        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(empty))
+        server = http.server.ThreadingHTTPServer(("0.0.0.0", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port = server.server_port
+        with DockerSandbox() as sandbox, DockerSandbox() as neighbour:
+            neighbour.run("nohup python -m http.server 8000 >/dev/null 2>&1 &", workdir="/tmp")
+            address = neighbour.run("hostname -i", workdir="/tmp")[1].strip()
+            gateway = "$(python -c \"import socket,struct;print([socket.inet_ntoa(struct.pack('<L',int(l.split()[2],16)))" \
+                      " for l in open('/proc/net/route') if l.split()[1]=='00000000'][0])\")"
+            for target in (f"host.docker.internal:{port}", f"192.168.5.2:{port}", f"{gateway}:{port}",
+                           f"{address}:8000", "192.168.1.1", "100.100.100.100"):
+                code, output = sandbox.run(f"curl -sS -m 5 http://{target}/", workdir="/tmp")
+                self.assertNotEqual(code, 0, f"reached {target}: {output[:200]}")
+            # its own servers still work, and so does the internet
+            sandbox.run("nohup python -m http.server 8000 >/dev/null 2>&1 &", workdir="/tmp")
+            for command in ("sleep 1; curl -sSf -m 5 -o /dev/null http://localhost:8000/",
+                            "curl -sSf -m 20 -o /dev/null https://pypi.org/simple/"):
+                self.assertEqual(sandbox.run(command, workdir="/tmp"), (0, ""), command)
+
+    def test_the_agent_cannot_remove_the_block(self):
+        with DockerSandbox() as sandbox:
+            code, _ = sandbox.run("iptables -F OUTPUT", workdir="/tmp")
+            self.assertNotEqual(code, 0)
 
     def test_commands_cannot_see_the_hosts_files(self):
         secret = self.tmp / "host-only.txt"
