@@ -1,4 +1,5 @@
 import uuid
+from contextlib import suppress
 
 from . import loop
 from .events import EventLog
@@ -64,14 +65,21 @@ class TaskService:
             base = git(sandbox, "write-tree").strip()
             self.log.append(task_id, "sandbox_ready", base=base)
             testing = Testing(task_id, self.log, sandbox, base)
+            def save_work():
+                testing.remove_check_tests()
+                return self._save(task_id, sandbox, start, base, patch_since(sandbox, base))
+
             try:
                 final_reply = loop.run(task_id, self.log, self.provider, sandbox, testing)
             except loop.Unfinished as unfinished:
-                testing.remove_check_tests()
-                saved = self._save(task_id, sandbox, start, base, patch_since(sandbox, base))
+                saved = save_work()
                 self.log.append(task_id, "finished", status="unfinished", reason=str(unfinished),
                                 draft_available=saved)
                 return
+            except Exception:
+                with suppress(Exception):  # keep what we can, but report the original failure
+                    save_work()
+                raise
             if not testing.patch:
                 self.log.append(task_id, "finished", status="no_changes",
                                 reason=final_reply or "the agent made no changes")

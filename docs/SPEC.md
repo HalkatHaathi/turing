@@ -89,7 +89,7 @@ A **Teammate** submits a **Task** (a GitHub repository and a plain-text request)
 - Risky means destroying data or deleting anything that existed before the Task. The list is editable and catches mistakes; it is not a security boundary.
 - Sandboxes have open internet access and no route to the Host or to private networks (including the local network and Tailscale addresses). IPv6 is off, and they use public DNS resolvers. The rules are set from outside the Sandbox, which has no right to change them.
 - No per-task token limit. Nothing is remembered between Tasks.
-- The agent declares the test command before it may write files; the Host runs it before and after. Failures are compared by test name (unittest, pytest, `go test`, TAP); other failing output blocks. The agent names already failing tests that the Task must fix.
+- The agent declares the test command before it may write files; the Host runs it before and after. Failures are compared by test name (unittest, pytest, `go test`, TAP); other failing output blocks, as do runs that were cut short. The declared command is trusted and deleted tests are not detected. The agent names already failing tests that the Task must fix.
 - Check tests are registered with their own command; the Host runs and removes them. Delivered tests are left to the agent's instructions.
 - After 5 failed attempts, or the step cap, the Task ends unfinished with its work saved and a draft pull request on offer.
 

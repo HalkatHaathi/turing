@@ -34,6 +34,74 @@ class TestingRulesTest(unittest.TestCase):
     def events(self, service, task_id, type):
         return [e for e in service.events(task_id) if e["type"] == type]
 
+    def verdict(self, suite, *replies):
+        self.commit(suite_sh=suite)
+        service, task_id = self.run_task(DECLARE, *replies, *[say("done")] * 5)
+        return service, task_id
+
+    def test_only_a_test_that_failed_at_baseline_can_be_required(self):
+        service, task_id = self.verdict(SUITE, call("require_passing", test="no_such_test"))
+        self.assertIn("did not fail", self.events(service, task_id, "tool_result")[1]["output"])
+
+    def test_parametrised_pytest_names_are_told_apart(self):
+        suite = """echo "FAILED t.py::t[a one] - boom"
+grep -q world greeting.txt && echo "FAILED t.py::t[a two] - boom"
+exit 1
+"""
+        service, task_id = self.verdict(suite, GOOD)
+        self.assertEqual(service.task(task_id)["status"], "unfinished")
+
+    def test_a_go_package_that_stops_building_blocks(self):
+        suite = """echo "--- FAIL: TestOld"
+grep -q world greeting.txt && echo "FAIL pkg [build failed]"
+exit 1
+"""
+        service, task_id = self.verdict(suite, GOOD)
+        self.assertEqual(service.task(task_id)["status"], "unfinished")
+
+    def test_a_run_that_was_cut_short_blocks(self):
+        for suite in ('echo "FAIL: old"; exit 137\n', 'echo "FAILED a"; echo "!! stopping after 1 failures !!"; exit 1\n'):
+            with self.subTest(suite):
+                service, task_id = self.verdict(suite, GOOD)
+                self.assertEqual(service.task(task_id)["status"], "unfinished")
+
+    def test_files_written_by_a_check_test_stay_out_of_the_pull_request(self):
+        check = call("write_check_test", path="check.sh", content="echo noise > check.log\n", command="sh check.sh")
+        service, task_id = self.run_task(call("declare_tests", command=""), GOOD, check, say("done"))
+        self.assertEqual(service.task(task_id)["status"], "pull_request_opened", service.task(task_id))
+        self.assertNotIn("check.log", self.github.pull_requests[0]["patch"])
+
+    def test_a_check_test_cannot_be_turned_into_a_delivered_file_by_accident(self):
+        check = call("write_check_test", path="check.sh", content="true\n", command="sh check.sh")
+        service, task_id = self.run_task(
+            call("declare_tests", command=""), check, call("write_file", path="./check.sh", content="x"), say("done"))
+        self.assertIn("is a check test", self.events(service, task_id, "tool_result")[2]["output"])
+
+    def test_a_check_test_cannot_take_the_place_of_a_deleted_file(self):
+        service, task_id = self.run_task(
+            call("declare_tests", command=""), call("run_command", command="rm greeting.txt"),
+            call("write_check_test", path="greeting.txt", content="x", command="true"), say("done"))
+        self.assertIn("already exists", self.events(service, task_id, "tool_result")[2]["output"])
+
+    def test_a_failed_attempt_keeps_the_agents_latest_check_test(self):
+        self.commit(suite_sh=SUITE)
+        check = call("write_check_test", path="check.sh", content="true\n", command="sh check.sh")
+        edit = call("run_command", command="echo '# edited' >> check.sh; chmod +x check.sh")
+        look = call("run_command", command="tail -1 check.sh; test -x check.sh && echo executable")
+        service, task_id = self.run_task(DECLARE, check, edit, BAD, say("done"), look, GOOD, say("done"))
+        self.assertEqual(self.events(service, task_id, "tool_result")[4]["output"],
+                         "exit code 0\n# edited\nexecutable\n")
+
+    def test_deleting_every_file_does_not_lose_the_work(self):
+        self.commit(suite_sh=SUITE)
+        service, task_id = self.run_task(DECLARE, call("run_command", command="git rm -rqf ."), *[say("done")] * 5)
+        self.assertEqual(service.task(task_id)["status"], "unfinished", service.task(task_id))
+
+    def test_work_is_saved_when_the_provider_fails(self):
+        service, task_id = self.run_task(call("declare_tests", command=""), GOOD, RuntimeError("down"))
+        self.assertEqual(service.task(task_id)["status"], "failed")
+        self.assertIn("+hello world", self.events(service, task_id, "changes")[0]["patch"])
+
     def test_agent_iterates_until_the_tests_pass(self):
         self.commit(suite_sh=SUITE)
         service, task_id = self.run_task(DECLARE, BAD, say("done"), GOOD, say("Greets the world."))

@@ -24,7 +24,7 @@ A repository may provide `.cloud-agent/setup.sh`, which runs before the agent st
 
 The agent names the repository's test command before it may write files, and the Host runs it as a baseline. When the agent says it is done, the Host runs its Check tests, removes them, and runs the test command again. A pull request needs a pass, or only failures that already existed; these are listed in it. After 5 failed attempts the work is saved and can be opened as a draft.
 
-Limits: failing tests are recognised by name in unittest, pytest, `go test` and TAP output, and any other failing output blocks. An already failing test that belongs to the task must be named by the agent. Whether Delivered tests are added is left to the agent.
+Limits: failing tests are recognised by name in unittest, pytest, `go test` and TAP output, and any other failing output blocks, as do timed-out, killed, fail-fast and build-failed runs. The Host trusts the command the agent names, including that there are no tests, and does not notice tests the agent deletes, so read the pull request. An already failing test that belongs to the task must be named by the agent. Whether Delivered tests are added is left to the agent.
 
 ## Test
 
