@@ -1,0 +1,68 @@
+# Cloud Coding Agent
+
+A tool for a small team: hand it a repository and a task, watch it work, get a pull request.
+
+## Language
+
+**Task**:
+A plain-text request against one GitHub repository, whose intended outcome is a pull request.
+_Avoid_: Job, ticket, prompt
+
+**Agent loop**:
+Our own cycle of model calls, tool use and context management that carries out a **Task**.
+_Avoid_: Brain, engine
+
+**Sandbox**:
+The isolated remote machine in which a **Task**'s code is read, changed and run.
+_Avoid_: VM, container, cloud
+
+**Host**:
+The team member's own computer that runs the service everyone connects to.
+_Avoid_: Cloud layer, server
+
+**Teammate**:
+A person other than the **Host** owner who submits and watches **Tasks** on the **Host**.
+_Avoid_: Customer, user account
+
+**Live view**:
+Where a person follows and steers a running **Task** and works in its **Sandbox**.
+_Avoid_: IDE, dashboard
+
+**Check test**:
+A temporary test the **Agent loop** writes to prove a **Task** is done, removed before the pull request.
+_Avoid_: Custom test, scratch test
+
+**Delivered test**:
+A unit test that ships in the pull request, written only when the repository already has unit tests.
+_Avoid_: PR test
+
+**Pre-existing failure**:
+A test that already failed before the **Agent loop** changed anything; it is listed in the pull request, not fixed.
+_Avoid_: Broken baseline
+
+**Event log**:
+The append-only record of everything that happened in a **Task**.
+_Avoid_: Session, history, transcript
+
+**Checkpoint**:
+The **Event log** plus the saved code changes from which a **Task** can resume in a new **Sandbox**.
+_Avoid_: Backup, save point
+
+**Review mode**:
+The setting in which each of the agent's edits is shown with a **Change summary** for a person to approve or reject. Rejecting reverts the edit; an edit nobody reviews stays.
+
+**Auto mode**:
+The setting in which the agent edits without approval.
+_Avoid_: Autonomous mode
+
+**Risky command**:
+A command that deletes something that existed before the **Task**, or destroys data. It needs a person's approval in both **Review mode** and **Auto mode**.
+_Avoid_: Dangerous command
+
+**Change summary**:
+A plain account of what changed in a file and what the change does.
+_Avoid_: Diff description
+
+**Provider**:
+The model service a person chooses to power the **Agent loop**, with their API key and, if needed, its base URL.
+_Avoid_: Model, vendor

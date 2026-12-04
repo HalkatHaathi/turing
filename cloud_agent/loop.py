@@ -1,0 +1,60 @@
+"""The Agent loop: model calls and tool use, with the Event log as its only memory."""
+
+# shortcut: a fixed step cap, replaced by the 90-minute limit in ticket 07
+MAX_STEPS = 100
+# shortcut: long output is cut, proper context management is ticket 16
+MAX_OUTPUT = 20_000
+
+
+def _tool(name, description, *params):
+    return {"name": name, "description": description,
+            "input_schema": {"type": "object", "required": list(params),
+                             "properties": {p: {"type": "string"} for p in params}}}
+
+
+TOOLS = [
+    _tool("read_file", "Read a file in the repository.", "path"),
+    _tool("write_file", "Create or replace a file in the repository.", "path", "content"),
+    _tool("run_command", "Run a shell command in the repository.", "command"),
+]
+
+
+def run(task_id, log, provider, sandbox):
+    """Work on the Task until the model stops asking for tools; return its last message."""
+    for _ in range(MAX_STEPS):
+        reply = provider.complete(_messages(log.read(task_id)), TOOLS)
+        log.append(task_id, "reply", text=reply["text"], tool_calls=reply["tool_calls"])
+        if not reply["tool_calls"]:
+            return reply["text"]
+        for call in reply["tool_calls"]:
+            log.append(task_id, "tool_started", id=call["id"])
+            log.append(task_id, "tool_result", id=call["id"], output=_use(sandbox, call)[:MAX_OUTPUT])
+    raise RuntimeError(f"the agent did not finish within {MAX_STEPS} steps")
+
+
+def _use(sandbox, call):
+    try:
+        name, args = call["name"], call["input"]
+        if name == "read_file":
+            return sandbox.read_file(args["path"])
+        if name == "write_file":
+            sandbox.write_file(args["path"], args["content"])
+            return "written"
+        if name == "run_command":
+            code, output = sandbox.run(args["command"])
+            return f"exit code {code}\n{output}"
+        return f"error: unknown tool {name}"
+    except Exception as error:  # the model gets to see the failure and try something else
+        return f"error: {type(error).__name__}: {error}"
+
+
+def _messages(events):
+    messages = []
+    for event in events:
+        if event["type"] == "submitted":
+            messages.append({"role": "user", "text": event["request"]})
+        elif event["type"] == "reply":
+            messages.append({"role": "assistant", "text": event["text"], "tool_calls": event["tool_calls"]})
+        elif event["type"] == "tool_result":
+            messages.append({"role": "tool", "id": event["id"], "output": event["output"]})
+    return messages

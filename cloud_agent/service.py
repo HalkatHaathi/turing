@@ -1,0 +1,57 @@
+import uuid
+
+from . import loop
+from .events import EventLog
+
+
+class TaskService:
+    """The one public way to submit Tasks and see what happened to them."""
+
+    def __init__(self, db_path, provider, new_sandbox, github):
+        self.log = EventLog(db_path)
+        self.provider = provider
+        self.new_sandbox = new_sandbox
+        self.github = github
+
+    def submit(self, repo, request):
+        """Run a Task to its end and return its id. Failures are recorded, not raised."""
+        task_id = uuid.uuid4().hex[:12]
+        self.log.append(task_id, "submitted", repo=repo, request=request)
+        try:
+            self._work(task_id, repo, request)
+        except Exception as error:
+            self.log.append(task_id, "finished", status="failed", reason=f"{type(error).__name__}: {error}")
+        return task_id
+
+    def events(self, task_id):
+        return self.log.read(task_id)
+
+    def task(self, task_id):
+        task = {"status": "running", "reason": None, "pull_request": None}
+        for event in self.events(task_id):
+            if event["type"] == "finished":
+                task.update({k: v for k, v in event.items() if k != "type"})
+        return task
+
+    def _work(self, task_id, repo, request):
+        with self.new_sandbox() as sandbox:
+            with self.github.checkout(repo) as source:
+                sandbox.upload(source)
+            base = _git(sandbox, "rev-parse HEAD").strip()
+            summary = loop.run(task_id, self.log, self.provider, sandbox)
+            # diff against the starting commit so commits made by the agent are included
+            patch = _git(sandbox, f"add -A && git diff --cached --binary {base}")
+            if not patch:
+                self.log.append(task_id, "finished", status="no_changes", reason=summary)
+                return
+            url = self.github.open_pull_request(
+                repo, branch=f"agent/{task_id}", title=request.strip().split("\n")[0][:72],
+                body=summary, patch=patch)
+            self.log.append(task_id, "finished", status="pull_request_opened", pull_request=url)
+
+
+def _git(sandbox, args):
+    code, output = sandbox.run(f"git {args}")
+    if code:
+        raise RuntimeError(f"git failed in the sandbox: {output.strip()}")
+    return output

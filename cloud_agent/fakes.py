@@ -1,0 +1,87 @@
+"""Stand-ins for the three external systems: Provider, Sandbox and GitHub."""
+import os
+import signal
+import subprocess
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+COMMAND_TIMEOUT = 120
+
+
+class ScriptedProvider:
+    def __init__(self, replies):
+        self.replies = iter(replies)
+
+    def complete(self, messages, tools):
+        reply = next(self.replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+class LocalSandbox:
+    """A temporary directory, NOT isolation: commands run on this machine.
+
+    Only for scripted replies you wrote or read yourself. A real model needs the Modal Sandbox.
+    """
+
+    def __enter__(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve() / "repo"
+        self.root.mkdir()
+        return self
+
+    def __exit__(self, *exc):
+        self._tmp.cleanup()
+
+    def upload(self, source):
+        subprocess.run(["cp", "-R", f"{source}/.", str(self.root)], check=True)
+
+    def read_file(self, path):
+        return self._inside(path).read_text()
+
+    def write_file(self, path, content):
+        target = self._inside(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+
+    def run(self, command):
+        # a bare environment keeps keys in this process's environment away from commands
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.root.parent)}
+        process = subprocess.Popen(
+            command, shell=True, cwd=self.root, env=env, start_new_session=True,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            output, _ = process.communicate(timeout=COMMAND_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            output, _ = process.communicate()
+            output += f"\nkilled after {COMMAND_TIMEOUT} seconds".encode()
+        # surrogateescape keeps non-UTF-8 bytes in a patch intact
+        return process.returncode, output.decode("utf-8", "surrogateescape")
+
+    def _inside(self, path):
+        target = (self.root / path).resolve()
+        if self.root not in target.parents:
+            raise ValueError(f"{path} is outside the repository")
+        return target
+
+
+class RecordingGitHub:
+    """Clones local git repositories and records pull requests without opening them."""
+
+    def __init__(self):
+        self.pull_requests = []
+
+    @contextmanager
+    def checkout(self, repo):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "clone", "-q", "--no-hardlinks", "--", repo, tmp], check=True)
+            yield tmp
+
+    def open_pull_request(self, repo, branch, title, body, patch):
+        url = f"fake://pull/{len(self.pull_requests) + 1}"
+        self.pull_requests.append(
+            {"url": url, "repo": repo, "branch": branch, "title": title, "body": body, "patch": patch})
+        return url
