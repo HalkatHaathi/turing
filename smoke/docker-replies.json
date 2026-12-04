@@ -1,6 +1,6 @@
 [
   {"text": "", "tool_calls": [{"id": "1", "name": "run_command", "input": {"command": "uname -sm; python3 --version; node --version; git --version"}}]},
-  {"text": "", "tool_calls": [{"id": "2", "name": "write_file", "input": {"path": "notes/smoke.txt", "content": "written in a Modal Sandbox\n"}}]},
+  {"text": "", "tool_calls": [{"id": "2", "name": "write_file", "input": {"path": "notes/smoke.txt", "content": "written in a Docker Sandbox\n"}}]},
   {"text": "", "tool_calls": [{"id": "3", "name": "read_file", "input": {"path": "notes/smoke.txt"}}]},
   {"text": "", "tool_calls": [{"id": "4", "name": "run_command", "input": {"command": "sleep 60 & echo background ok"}}]},
   {"text": "Smoke run finished.", "tool_calls": []}

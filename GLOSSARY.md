@@ -13,8 +13,8 @@ Our own cycle of model calls, tool use and context management that carries out a
 _Avoid_: Brain, engine
 
 **Sandbox**:
-The isolated remote machine in which a **Task**'s code is read, changed and run.
-_Avoid_: VM, container, cloud
+The isolated environment on the **Host** in which a **Task**'s code is read, changed and run.
+_Avoid_: VM, cloud, workspace
 
 **Host**:
 The team member's own computer that runs the service everyone connects to.

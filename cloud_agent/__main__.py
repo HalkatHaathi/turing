@@ -2,6 +2,7 @@
 import argparse
 import json
 
+from .docker_sandbox import DockerSandbox
 from .fakes import LocalSandbox, RecordingGitHub, ScriptedProvider
 from .service import TaskService
 
@@ -13,16 +14,13 @@ def main():
     parser.add_argument("--script", required=True,
                         help="JSON list of replies. With the local Sandbox its commands run on "
                              "THIS machine: read it first.")
-    parser.add_argument("--sandbox", choices=["local", "modal"], default="local")
+    parser.add_argument("--sandbox", choices=["docker", "local"], default="docker")
     parser.add_argument("--db", default="events.db", help="Event log file")
     args = parser.parse_args()
 
     with open(args.script) as file:
         replies = json.load(file)
-    new_sandbox = LocalSandbox
-    if args.sandbox == "modal":
-        from .modal_sandbox import ModalSandbox  # so local runs need no installed packages
-        new_sandbox = ModalSandbox
+    new_sandbox = DockerSandbox if args.sandbox == "docker" else LocalSandbox
     github = RecordingGitHub()
     service = TaskService(args.db, ScriptedProvider(replies), new_sandbox, github)
     task_id = service.submit(args.repo, args.request)

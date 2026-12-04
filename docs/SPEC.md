@@ -4,7 +4,7 @@ Status: ready-for-agent (testing seam awaiting confirmation). Not yet published 
 
 ## Problem Statement
 
-A small team wants to hand a coding task to an agent that works unattended on a remote machine and returns a pull request, as Devin or Claude Code on the web do. They want control over how that agent works, their own choice of **Provider**, and no budget beyond model usage and Modal's free monthly credit.
+A small team wants to hand a coding task to an agent that works unattended on a remote machine and returns a pull request, as Devin or Claude Code on the web do. They want control over how that agent works, their own choice of **Provider**, and no budget beyond model usage.
 
 ## Solution
 
@@ -15,7 +15,7 @@ A **Teammate** submits a **Task** (a GitHub repository and a plain-text request)
 ### Access and Providers
 1. As a Teammate, I want to reach the Host from another network, so that I can use the agent without being on the owner's Wi-Fi.
 2. As a Teammate, I want to be recognised by my Tailscale identity, so that I never type an app password.
-3. As the Host owner, I want only people with Tailscale access to my machine to connect, so that strangers cannot spend our credit.
+3. As the Host owner, I want only people with Tailscale access to my machine to connect, so that strangers cannot use our keys or computer.
 4. As a person, I want to choose an Anthropic or OpenAI-compatible Provider, so that I can use the model I prefer.
 5. As a person, I want to set a base URL, so that I can use routers or local model servers.
 6. As a person, I want my API key stored encrypted and kept out of the Sandbox, so that repository code cannot read it.
@@ -25,7 +25,7 @@ A **Teammate** submits a **Task** (a GitHub repository and a plain-text request)
 8. As a person, I want to submit a repository and a plain-text request, so that the agent can start working.
 9. As a person, I want the repository's setup script (`.cloud-agent/setup.sh`) run in a Sandbox with Python and Node, so that the project works before the agent changes it.
 10. As a person, I want the agent to read `AGENTS.md` or `CLAUDE.md`, so that it follows the repository's conventions.
-11. As a person, I want up to 3 Tasks to run at once and the rest to queue, so that parallel work does not drain our credit.
+11. As a person, I want up to 3 Tasks to run at once and the rest to queue, so that parallel work does not overload the Host.
 12. As a person, I want to see every Teammate's Tasks, so that we know what is in progress.
 13. As a Task creator, I want to be the only one who can steer or approve it, so that others cannot spend my API key.
 
@@ -61,7 +61,7 @@ A **Teammate** submits a **Task** (a GitHub repository and a plain-text request)
 38. As a Task creator, I want follow-up messages to add commits to the same pull request, so that I can ask for changes.
 
 ### Lifetime, recovery and cost
-39. As the Host owner, I want idle Sandboxes shut down after 30 minutes, including after a pull request or an unanswered approval, so that credit is not wasted.
+39. As the Host owner, I want idle Sandboxes shut down after 30 minutes, including after a pull request or an unanswered approval, so that the Host's resources are freed.
 40. As the Host owner, I want a 90-minute maximum per Sandbox, so that a stuck agent stops.
 41. As a Task creator, I want a handoff note and Checkpoint at 80 minutes, so that the next run knows what remains.
 42. As a Task creator, I want to press "Continue" for a fresh Sandbox, so that long Tasks can finish.
@@ -70,14 +70,14 @@ A **Teammate** submits a **Task** (a GitHub repository and a plain-text request)
 45. As a Task creator, I want a paused Task to show why, so that I can fix the cause.
 46. As a Task creator, I want a bad key or empty balance to pause at once and to be able to switch Provider, so that retries are not wasted.
 47. As a person, I want interrupted commands checked and not blindly rerun, so that nothing happens twice.
-48. As the Host owner, I want estimated Modal spend shown, a warning at $20 and no new Tasks from $27, both editable, so that the monthly credit lasts.
+48. As the Host owner, I want to change how many Tasks run at once, so that my computer stays usable.
 49. As a person, I want older steps summarised when the model context fills, so that long Tasks keep working.
 
 ## Implementation Decisions
 
 - Written in Python. We write the Agent loop ourselves.
 - The Agent loop runs on the Host and sends only file edits and commands to the Sandbox.
-- The service runs on the Host; Sandboxes run on Modal; Teammates connect over Tailscale.
+- The service runs on the Host; each Sandbox is a Docker container on the Host with none of the Host's files mounted; Teammates connect over Tailscale.
 - Modules: Task service (the one public interface: submit, steer, approve, continue, read events), Agent loop, Provider adapters (two API formats), Sandbox adapter, GitHub adapter, Event log, web app.
 - The Event log is append-only and is the source of truth for the Live view, recovery and context summaries.
 - Code changes are saved to the Host after each step. A Checkpoint is those changes plus the Event log. Installed packages, running processes, browser sessions and local database contents are not kept.
@@ -93,8 +93,8 @@ A **Teammate** submits a **Task** (a GitHub repository and a plain-text request)
 
 - A good test drives a Task from outside and asserts on what a person or GitHub would see: events, Task state, the pull request. It does not assert on internal calls or prompts.
 - **Proposed seam (to confirm):** the Task service interface, with fakes only for the three external systems: Provider (scripted replies), Sandbox (a local temporary directory) and GitHub (records pushes and pull requests). The Event log and DBOS run for real.
-- Through that seam: the core flow, testing rules, Risky command blocking, review rejection, time limits (with a controllable clock), resume after a killed process, queueing and the spend stop.
-- A manual smoke run against real Modal, GitHub and a Provider covers what fakes cannot, including the Live view.
+- Through that seam: the core flow, testing rules, Risky command blocking, review rejection, time limits (with a controllable clock), resume after a killed process, and queueing.
+- A manual smoke run against real Docker, GitHub and a Provider covers what fakes cannot, including the Live view.
 - Prior art: none; the project has no code yet.
 
 ## Out of Scope
@@ -109,9 +109,9 @@ Build order, each stage ending in something that runs:
 
 1. Thin path: command line, one Provider format, Sandbox, Agent loop, Event log, pull request.
 2. Testing rules.
-3. Recovery: DBOS, Checkpoints, time limits, queue, spend estimate.
+3. Recovery: DBOS, Checkpoints, time limits, queue.
 4. Web app: Tailscale identity, Task list, step stream, stop and message, second Provider format, encrypted keys.
 5. Approvals: Risky commands, Review mode, Change summaries.
 6. Workspace: editor, terminal, browser.
 
-To verify early: Modal port tunnels; DBOS behaviour for a step interrupted midway; Tailscale identity headers; current Modal sandbox rates and dashboard budget settings.
+To verify early: publishing container ports to the Host only; keeping Sandboxes from reaching services on the Host and local network; DBOS behaviour for a step interrupted midway; Tailscale identity headers; how many Sandboxes the Host's memory can carry.

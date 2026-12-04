@@ -23,7 +23,7 @@ class ScriptedProvider:
 class LocalSandbox:
     """A temporary directory, NOT isolation: commands run on this machine.
 
-    Only for scripted replies you wrote or read yourself. A real model needs the Modal Sandbox.
+    Only for scripted replies you wrote or read yourself. A real model needs the Docker Sandbox.
     """
 
     def __enter__(self):
