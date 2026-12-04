@@ -48,7 +48,7 @@ class LocalSandbox:
 
     def run(self, command, timeout=COMMAND_TIMEOUT):
         # a bare environment keeps keys in this process's environment away from commands
-        env = {"PATH": os.environ["PATH"], "HOME": str(self.root.parent)}
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.root.parent), "PYTHONDONTWRITEBYTECODE": "1"}
         # output goes to a file, not a pipe, so a background process cannot stall the command
         with tempfile.TemporaryFile() as captured:
             process = subprocess.Popen(
@@ -87,8 +87,9 @@ class RecordingGitHub:
             subprocess.run(["git", "clone", "-q", "--no-hardlinks", "--", repo, tmp], check=True)
             yield tmp
 
-    def open_pull_request(self, repo, branch, title, body, patch):
+    def open_pull_request(self, repo, branch, title, body, patch, draft=False):
         url = f"fake://pull/{branch}"
         self.pull_requests.append(
-            {"url": url, "repo": repo, "branch": branch, "title": title, "body": body, "patch": patch})
+            {"url": url, "repo": repo, "branch": branch, "title": title, "body": body, "patch": patch,
+             "draft": draft})
         return url

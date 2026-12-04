@@ -12,6 +12,10 @@ def call(name, **input):
     return {"text": "", "tool_calls": [{"id": name, "name": name, "input": input}]}
 
 
+# most tests are not about testing rules: they start by saying the repository has no tests
+NO_TESTS = call("declare_tests", command="")
+
+
 def say(text):
     return {"text": text, "tool_calls": []}
 
@@ -33,12 +37,13 @@ class TaskServiceTest(unittest.TestCase):
         return TaskService(self.tmp / "events.db", ScriptedProvider(replies), LocalSandbox, self.github)
 
     def run_task(self, *replies):
-        service = self.service(*replies)
+        service = self.service(NO_TESTS, *replies)
         task_id = service.submit(str(self.repo), "Greet the world")
         return service, task_id
 
     def outputs(self, service, task_id):
-        return [e["output"] for e in service.events(task_id) if e["type"] == "tool_result"]
+        results = [e["output"] for e in service.events(task_id) if e["type"] == "tool_result"]
+        return results[1:]  # without the answer to NO_TESTS
 
     def test_task_opens_a_pull_request_with_the_agents_changes(self):
         service, task_id = self.run_task(
@@ -48,7 +53,7 @@ class TaskServiceTest(unittest.TestCase):
         self.assertEqual(service.task(task_id)["status"], "pull_request_opened")
         [pr] = self.github.pull_requests
         self.assertIn("+hello world", pr["patch"])
-        self.assertEqual(pr["body"], "Changed the greeting.")
+        self.assertTrue(pr["body"].startswith("Changed the greeting."), pr["body"])
         self.assertEqual(service.task(task_id)["pull_request"], pr["url"])
         self.assertEqual((self.repo / "greeting.txt").read_text(), "hello\n")
 
@@ -101,7 +106,7 @@ class TaskServiceTest(unittest.TestCase):
 
     def test_agent_that_never_finishes_is_stopped(self):
         service, task_id = self.run_task(*[call("read_file", path="greeting.txt")] * 101)
-        self.assertEqual(service.task(task_id)["status"], "failed")
+        self.assertEqual(service.task(task_id)["status"], "unfinished")
         self.assertIn("100 steps", service.task(task_id)["reason"])
 
     def test_git_warnings_are_not_mistaken_for_changes(self):
@@ -184,7 +189,8 @@ class TaskServiceTest(unittest.TestCase):
         service, task_id = self.run_task(say("Nothing to do."))
         restarted = self.service()
         self.assertEqual(restarted.events(task_id), service.events(task_id))
-        self.assertEqual([e["type"] for e in restarted.events(task_id)], ["submitted", "sandbox_ready", "reply", "finished"])
+        self.assertEqual([e["type"] for e in restarted.events(task_id)], ["submitted", "sandbox_ready", "reply", "tool_started", "tool_result",
+                          "reply", "verification", "finished"])
 
 
 if __name__ == "__main__":

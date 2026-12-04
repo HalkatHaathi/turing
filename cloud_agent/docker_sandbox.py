@@ -13,6 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \\
 RUN ln -s /usr/bin/python3 /usr/local/bin/python
 ENV PIP_BREAK_SYSTEM_PACKAGES=1
 RUN apt-get update && apt-get install -y --no-install-recommends iptables && rm -rf /var/lib/apt/lists/*
+ENV PYTHONDONTWRITEBYTECODE=1
 """
 # private, link-local, shared (Tailscale) and other non-internet ranges: the Host and its networks
 BLOCKED = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",

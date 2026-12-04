@@ -4,7 +4,7 @@ Hand it a repository and a task, and get a pull request. Design: [docs/SPEC.md](
 
 ## Status
 
-Done: tickets 01 (core flow) and 03 (Docker Sandbox). There is no real model or GitHub yet: replies are scripted and pull requests are only recorded.
+Done: tickets 01 (core flow), 03 (Docker Sandbox) and 05 (testing rules). There is no real model or GitHub yet: replies are scripted and pull requests are only recorded.
 
 ## Run
 
@@ -19,6 +19,12 @@ python3.13 -m venv .venv
 ```
 
 A repository may provide `.cloud-agent/setup.sh`, which runs before the agent starts.
+
+## Testing rules
+
+The agent names the repository's test command before it may write files, and the Host runs it as a baseline. When the agent says it is done, the Host runs its Check tests, removes them, and runs the test command again. A pull request needs a pass, or only failures that already existed; these are listed in it. After 5 failed attempts the work is saved and can be opened as a draft.
+
+Limits: failing tests are recognised by name in unittest, pytest, `go test` and TAP output, and any other failing output blocks. An already failing test that belongs to the task must be named by the agent. Whether Delivered tests are added is left to the agent.
 
 ## Test
 

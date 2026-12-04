@@ -1,0 +1,119 @@
+import subprocess
+import unittest
+
+from . import test_task_service as base
+from .test_task_service import call, say
+
+# a stand-in test suite: "greets" is the feature, "old" fails whenever the file `broken` exists
+SUITE = """status=0
+grep -q "^hello" greeting.txt || { echo "FAIL: greets"; status=1; }
+[ -f broken ] && { echo "FAIL: old"; status=1; }
+touch test-artifact
+exit $status
+"""
+GOOD = call("write_file", path="greeting.txt", content="hello world\n")
+BAD = call("write_file", path="greeting.txt", content="goodbye\n")
+DECLARE = call("declare_tests", command="sh suite.sh")
+
+
+class TestingRulesTest(unittest.TestCase):
+    setUp = base.TaskServiceTest.setUp
+    service = base.TaskServiceTest.service
+
+    def commit(self, **files):
+        for name, content in files.items():
+            (self.repo / name.replace("_sh", ".sh")).write_text(content)
+        for args in (["add", "-A"],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "more"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True)
+
+    def run_task(self, *replies):
+        service = self.service(*replies)
+        return service, service.submit(str(self.repo), "Greet the world")
+
+    def events(self, service, task_id, type):
+        return [e for e in service.events(task_id) if e["type"] == type]
+
+    def test_agent_iterates_until_the_tests_pass(self):
+        self.commit(suite_sh=SUITE)
+        service, task_id = self.run_task(DECLARE, BAD, say("done"), GOOD, say("Greets the world."))
+        self.assertEqual(service.task(task_id)["status"], "pull_request_opened", service.task(task_id))
+        self.assertEqual([e["passed"] for e in self.events(service, task_id, "verification")], [False, True])
+        self.assertIn("FAIL: greets", self.events(service, task_id, "feedback")[0]["text"])
+        [pr] = self.github.pull_requests
+        self.assertIn("`sh suite.sh` passed", pr["body"])
+        self.assertNotIn("test-artifact", pr["patch"])
+        self.assertFalse(pr["draft"])
+
+    def test_pre_existing_failures_are_listed_and_do_not_block(self):
+        self.commit(suite_sh=SUITE, broken="")
+        service, task_id = self.run_task(DECLARE, GOOD, say("done"))
+        self.assertEqual(service.task(task_id)["status"], "pull_request_opened", service.task(task_id))
+        self.assertIn("## Pre-existing failures\n- old", self.github.pull_requests[0]["body"])
+
+    def test_a_feature_test_that_already_failed_must_still_pass(self):
+        self.commit(suite_sh=SUITE, broken="")
+        service, task_id = self.run_task(
+            DECLARE, call("require_passing", test="old"), GOOD, *[say("done")] * 5)
+        self.assertEqual(service.task(task_id)["status"], "unfinished")
+
+    def test_work_that_cannot_pass_is_saved_explained_and_offered_as_a_draft(self):
+        self.commit(suite_sh=SUITE)
+        service, task_id = self.run_task(DECLARE, BAD, *[say("done")] * 5)
+        task = service.task(task_id)
+        self.assertEqual((task["status"], task["draft_available"]), ("unfinished", True))
+        self.assertIn("FAIL: greets", task["reason"])
+        self.assertEqual(self.github.pull_requests, [])
+        url = service.open_draft(task_id)
+        [pr] = self.github.pull_requests
+        self.assertTrue(pr["draft"])
+        self.assertIn("+goodbye", pr["patch"])
+        self.assertIn("FAIL: greets", pr["body"])
+        self.assertEqual(service.task(task_id)["pull_request"], url)
+        with self.assertRaises(ValueError):
+            service.open_draft(task_id)
+
+    def test_failures_that_cannot_be_told_apart_block(self):
+        self.commit(suite_sh="echo boom; exit 1\n")
+        service, task_id = self.run_task(DECLARE, GOOD, *[say("done")] * 5)
+        self.assertEqual(service.task(task_id)["status"], "unfinished")
+
+    def test_files_cannot_be_written_before_the_tests_are_declared(self):
+        service, task_id = self.run_task(GOOD, say("done"))
+        [result] = self.events(service, task_id, "tool_result")
+        self.assertIn("declare_tests", result["output"])
+        self.assertEqual(service.task(task_id)["status"], "no_changes")
+
+    def test_tests_cannot_be_declared_after_changing_files(self):
+        self.commit(suite_sh=SUITE)
+        service, task_id = self.run_task(
+            call("run_command", command="echo world > greeting.txt"), DECLARE, *[say("done")] * 5)
+        self.assertIn("before changing", self.events(service, task_id, "tool_result")[1]["output"])
+        self.assertEqual(service.task(task_id)["status"], "unfinished")
+
+    def test_check_tests_must_pass_and_never_reach_the_pull_request(self):
+        self.commit(suite_sh=SUITE)
+        check = call("write_check_test", path="check.sh", content="grep -q world greeting.txt\n",
+                     command="sh check.sh")
+        service, task_id = self.run_task(DECLARE, check, say("done"), GOOD, say("done"))
+        self.assertEqual(service.task(task_id)["status"], "pull_request_opened", service.task(task_id))
+        self.assertIn("sh check.sh", self.events(service, task_id, "feedback")[0]["text"])
+        self.assertNotIn("check.sh", self.github.pull_requests[0]["patch"])
+        self.assertIn("`sh check.sh`", self.github.pull_requests[0]["body"])
+
+    def test_a_check_test_cannot_replace_an_existing_file(self):
+        service, task_id = self.run_task(
+            call("declare_tests", command=""),
+            call("write_check_test", path="greeting.txt", content="x", command="true"), say("done"))
+        self.assertIn("already exists", self.events(service, task_id, "tool_result")[1]["output"])
+
+    def test_without_tests_the_pull_request_says_what_was_verified(self):
+        service, task_id = self.run_task(
+            call("declare_tests", command=""), GOOD, say(""), say("Read the file back."))
+        self.assertEqual(service.task(task_id)["status"], "pull_request_opened", service.task(task_id))
+        self.assertIn("no tests", self.github.pull_requests[0]["body"])
+        self.assertIn("Read the file back.", self.github.pull_requests[0]["body"])
+
+
+if __name__ == "__main__":
+    unittest.main()

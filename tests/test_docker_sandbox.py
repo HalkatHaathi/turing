@@ -58,7 +58,7 @@ class DockerSandboxTest(unittest.TestCase):
         task = service.task(task_id)
         self.assertEqual(task["status"], "failed")
         self.assertIn("Sandbox is gone", task["reason"])
-        self.assertLessEqual(len([e for e in service.events(task_id) if e["type"] == "reply"]), 1)
+        self.assertLessEqual(len([e for e in service.events(task_id) if e["type"] == "reply"]), 2)
 
     def test_oversized_output_and_files_that_never_end_are_cut_off(self):
         with mock.patch.object(docker_sandbox, "MAX_BYTES", 1000), \

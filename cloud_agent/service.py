@@ -2,10 +2,11 @@ import uuid
 
 from . import loop
 from .events import EventLog
+from .git import git, patch_since, paths
+from .testing import Testing
 
 SETUP_SCRIPT = ".cloud-agent/setup.sh"
 SETUP_TIMEOUT = 600
-GIT_TIMEOUT = 600
 
 
 class TaskService:
@@ -27,6 +28,19 @@ class TaskService:
             self.log.append(task_id, "finished", status="failed", reason=f"{type(error).__name__}: {error}")
         return task_id
 
+    def open_draft(self, task_id):
+        """Open a draft pull request from the saved work of a Task that could not finish."""
+        task = self.task(task_id)
+        if not task["draft_available"]:
+            raise ValueError(f"Task {task_id} has no saved work to open as a draft")
+        events = self.events(task_id)
+        submitted = events[0]
+        patch = [e for e in events if e["type"] == "changes"][-1]["patch"]
+        url = self._open(task_id, submitted["repo"], submitted["request"],
+                         f"Unfinished work.\n\n{task['reason']}", patch, draft=True)
+        self.log.append(task_id, "finished", status="draft_opened", pull_request=url, draft_available=False)
+        return url
+
     def events(self, task_id):
         return self.log.read(task_id)
 
@@ -34,7 +48,7 @@ class TaskService:
         events = self.events(task_id)
         if not events:
             raise KeyError(f"no Task {task_id}")
-        task = {"status": "running", "reason": None, "pull_request": None}
+        task = {"status": "running", "reason": None, "pull_request": None, "draft_available": False}
         for event in events:
             if event["type"] == "finished":
                 task.update({k: v for k, v in event.items() if k != "type"})
@@ -44,30 +58,43 @@ class TaskService:
         with self.new_sandbox() as sandbox:
             with self.github.checkout(repo) as source:
                 sandbox.upload(source)
-            start = _git(sandbox, "rev-parse HEAD").strip()
+            start = git(sandbox, "rev-parse HEAD").strip()
             self._set_up(task_id, sandbox)
-            _git(sandbox, "add -A")
-            base = _git(sandbox, "write-tree").strip()
+            git(sandbox, "add -A")
+            base = git(sandbox, "write-tree").strip()
             self.log.append(task_id, "sandbox_ready", base=base)
-            final_reply = loop.run(task_id, self.log, self.provider, sandbox)
-            _git(sandbox, "add -A")
-            # diff against the tree left by setup, so commits made by the agent are included
-            patch = _git(sandbox, f"diff --cached --binary --no-ext-diff --no-textconv {base}")
-            if not patch:
+            testing = Testing(task_id, self.log, sandbox, base)
+            try:
+                final_reply = loop.run(task_id, self.log, self.provider, sandbox, testing)
+            except loop.Unfinished as unfinished:
+                testing.remove_check_tests()
+                saved = self._save(task_id, sandbox, start, base, patch_since(sandbox, base))
+                self.log.append(task_id, "finished", status="unfinished", reason=str(unfinished),
+                                draft_available=saved)
+                return
+            if not testing.patch:
                 self.log.append(task_id, "finished", status="no_changes",
                                 reason=final_reply or "the agent made no changes")
                 return
-            # shortcut: changes are saved only once the loop ends, per-step Checkpoints are ticket 06
-            self.log.append(task_id, "changes", patch=patch)
-            # a patch touching what setup changed would not apply to the repository
-            clash = _paths(sandbox, f"{start} {base}") & _paths(sandbox, base)
-            if clash:
-                raise RuntimeError("no pull request: the agent changed files that the setup script "
-                                   f"also changed: {', '.join(sorted(clash))}")
-            url = self.github.open_pull_request(
-                repo, branch=f"agent/{task_id}", title=request.strip().split("\n")[0][:72],
-                body=final_reply, patch=patch)
+            if not self._save(task_id, sandbox, start, base, testing.patch):
+                raise RuntimeError("no pull request: the agent changed files that the setup script also changed: "
+                                   + ", ".join(sorted(_clash(sandbox, start, base))))
+            url = self._open(task_id, repo, request, f"{final_reply}\n\n{testing.report}", testing.patch)
             self.log.append(task_id, "finished", status="pull_request_opened", pull_request=url)
+
+    def _save(self, task_id, sandbox, start, base, patch):
+        """Keep the changes in the Event log; say whether they can become a pull request."""
+        if not patch:
+            return False
+        # shortcut: changes are saved only once the loop ends, per-step Checkpoints are ticket 06
+        self.log.append(task_id, "changes", patch=patch)
+        # a patch touching what setup changed would not apply to the repository
+        return not _clash(sandbox, start, base)
+
+    def _open(self, task_id, repo, request, body, patch, draft=False):
+        return self.github.open_pull_request(
+            repo, branch=f"agent/{task_id}", title=request.strip().split("\n")[0][:72],
+            body=body, patch=patch, draft=draft)
 
     def _set_up(self, task_id, sandbox):
         if sandbox.run(f"test -f {SETUP_SCRIPT}")[0]:
@@ -79,16 +106,6 @@ class TaskService:
             raise RuntimeError(f"{SETUP_SCRIPT} failed with exit code {code}:\n{output}")
 
 
-def _paths(sandbox, revisions):
-    """Files that differ between two trees, or between one tree and what is staged."""
-    cached = "--cached " if " " not in revisions else ""
-    output = _git(sandbox, f"diff {cached}--name-only --no-renames -z {revisions}")
-    return set(filter(None, output.split("\0")))
-
-
-def _git(sandbox, args):
-    # stderr is dropped so that git's warnings never become part of a patch
-    code, output = sandbox.run(f"git {args} 2>/dev/null", timeout=GIT_TIMEOUT)
-    if code:
-        raise RuntimeError(f"`git {args}` failed in the sandbox with exit code {code}")
-    return output
+def _clash(sandbox, start, base):
+    # staged now means everything changed since base, because _save follows patch_since
+    return paths(sandbox, f"{start} {base}") & paths(sandbox, base)

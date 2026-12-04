@@ -4,10 +4,10 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Pre-existing failures are listed in the pull request and not fixed
-- [ ] No pull request until feature tests pass and nothing newly fails
-- [ ] Check tests are removed; Delivered tests added only if unit tests exist
-- [ ] With no tests the pull request says what was verified
-- [ ] When it cannot pass, work is saved, explained and a draft is offered
+- [x] Pre-existing failures are listed in the pull request and not fixed
+- [x] No pull request until feature tests pass and nothing newly fails
+- [x] Check tests are removed; Delivered tests added only if unit tests exist (the second part rests on the agent's instructions, not enforced)
+- [x] With no tests the pull request says what was verified
+- [x] When it cannot pass, work is saved, explained and a draft is offered
