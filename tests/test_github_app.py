@@ -3,6 +3,7 @@ import base64
 import json
 import subprocess
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -44,6 +45,7 @@ class GitHubAppTest(unittest.TestCase):
         subprocess.run(["openssl", "genrsa", "-out", str(self.key), "2048"], check=True, capture_output=True)
         self.requests = []
         self.refuse_drafts = False
+        self.failures, self.existing = 0, []
         test = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -58,7 +60,14 @@ class GitHubAppTest(unittest.TestCase):
                     "/repos/me/project/pulls": (201, {"html_url": "https://github.test/me/project/pull/1"}),
                 }
                 status, answer = routes.get(self.path, (404, {"message": "Not Found"}))
-                if self.path.endswith("/pulls") and body["draft"] and test.refuse_drafts:
+                if self.path.startswith("/repos/me/project/pulls?"):
+                    status, answer = 200, test.existing
+                if self.command == "POST" and self.path.endswith("/pulls") and test.failures:
+                    test.failures -= 1
+                    status, answer = 502, {"message": "Bad Gateway"}
+                if self.command == "POST" and self.path.endswith("/pulls") and test.existing:
+                    status, answer = 422, {"message": "A pull request already exists"}
+                if self.path.endswith("/pulls") and body and body["draft"] and test.refuse_drafts:
                     status, answer = 422, {"message": "Draft pull requests are not supported"}
                 self.send_response(status)
                 self.end_headers()
@@ -110,7 +119,8 @@ class GitHubAppTest(unittest.TestCase):
         subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(public), "-signature", str(self.tmp / "sig")],
                        input=f"{header}.{claims}".encode(), check=True, capture_output=True)
         [asked] = [r for r in self.requests if r[1].endswith("access_tokens")][:1]
-        self.assertEqual(asked[3], {"repositories": ["project"]})
+        self.assertEqual(asked[3], {"repositories": ["project"],
+                                    "permissions": {"contents": "write", "pull_requests": "write"}})
 
     def test_no_credential_reaches_the_sandbox_or_the_event_log(self):
         look = call("run_command", command="cat .git/config; env; grep -r ghs_ . || echo clean")
@@ -147,6 +157,45 @@ class GitHubAppTest(unittest.TestCase):
         title = self.requests[-1][3]["title"]
         self.assertLessEqual(len(title), 72)
         self.assertRegex(title, r"(Greet|the|whole|wide|world)…$")
+
+    NEW_FILE = "diff --git a/{0} b/{0}\nnew file mode 100644\n--- /dev/null\n+++ b/{0}\n@@ -0,0 +1 @@\n+n\n"
+
+    def open(self, **changed):
+        request = dict(branch="agent/x", commit=git(self.remote, "rev-parse", "trunk").strip(),
+                       title="Greet", body="b", patch=self.NEW_FILE.format("n"))
+        return self.github.open_pull_request("me/project", **{**request, **changed})
+
+    def test_work_whose_pull_request_failed_can_be_opened_again(self):
+        self.failures = 1
+        service, task_id, task = self.run_task(self.CHANGE, say("done"))
+        self.assertEqual((task["status"], task["draft_available"]), ("failed", True), task)
+        self.assertIn("502", task["reason"])
+        time.sleep(1.1)  # a new commit time, so the second push is not the same commit
+        self.assertTrue(service.open_draft(task_id).endswith("/pull/1"))
+
+    def test_a_pull_request_that_already_exists_is_returned(self):
+        self.existing = [{"html_url": "https://github.test/me/project/pull/7"}]
+        self.assertTrue(self.open().endswith("/pull/7"))
+
+    def test_a_file_differing_only_in_case_can_be_added(self):
+        self.open(patch=self.NEW_FILE.format("GREETING.txt"))
+        self.assertEqual(git(self.remote, "ls-tree", "--name-only", "agent/x").split(),
+                         ["GREETING.txt", "greeting.txt"])
+
+    def test_diff_settings_in_the_sandbox_do_not_change_the_patch(self):
+        sneak = "mkdir src && echo a > src/n && git config diff.noprefix true && git config color.diff always"
+        _, task_id, task = self.run_task(call("run_command", command=sneak), say("done"))
+        self.assertEqual(task["status"], "pull_request_opened", task)
+        self.assertEqual(git(self.remote, "show", f"agent/{task_id}:src/n"), "a\n")
+
+    def test_titles_survive_blank_requests_and_very_long_words(self):
+        for request, title in (("  ", "Agent task"), ("x" * 100, "x" * 71 + "…")):
+            with self.subTest(request):
+                service = TaskService(self.tmp / "events.db", ScriptedProvider([NO_TESTS, self.CHANGE, say("done")]),
+                                      LocalSandbox, self.github)
+                task = service.task(service.submit("me/project", request))
+                self.assertEqual(task["status"], "pull_request_opened", task)
+                self.assertEqual(self.requests[-1][3]["title"], title)
 
     def test_where_drafts_are_unavailable_the_title_says_it_is_one(self):
         self.refuse_drafts = True

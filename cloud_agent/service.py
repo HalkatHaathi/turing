@@ -90,7 +90,12 @@ class TaskService:
             if not self._save(task_id, sandbox, start, base, testing.patch):
                 raise RuntimeError("no pull request: the agent changed files that the setup script also changed: "
                                    + ", ".join(sorted(_clash(sandbox, start, base))))
-            url = self._open(task_id, repo, start, request, f"{final_reply}\n\n{testing.report}", testing.patch)
+            try:
+                url = self._open(task_id, repo, start, request, f"{final_reply}\n\n{testing.report}", testing.patch)
+            except Exception as error:  # the work is saved, so it can be offered again
+                self.log.append(task_id, "finished", status="failed", reason=f"{type(error).__name__}: {error}",
+                                draft_available=True)
+                return
             self.log.append(task_id, "finished", status="pull_request_opened", pull_request=url)
 
     def _save(self, task_id, sandbox, start, base, patch):
@@ -104,8 +109,8 @@ class TaskService:
 
     def _open(self, task_id, repo, commit, request, body, patch, draft=False):
         return self.github.open_pull_request(
-            repo, branch=f"agent/{task_id}", commit=commit, title=textwrap.shorten(request.strip().split("\n")[0], 72, placeholder="…"),
-            body=body, patch=patch, draft=draft)
+            repo, branch=f"agent/{task_id}", commit=commit, title=_title(request), body=body, patch=patch,
+            draft=draft)
 
     def _set_up(self, task_id, sandbox):
         if sandbox.run(f"test -f {SETUP_SCRIPT}")[0]:
@@ -115,6 +120,12 @@ class TaskService:
         self.log.append(task_id, "setup", exit_code=code, output=output)
         if code:
             raise RuntimeError(f"{SETUP_SCRIPT} failed with exit code {code}:\n{output}")
+
+
+def _title(request):
+    line = request.strip().split("\n")[0] or "Agent task"
+    short = textwrap.shorten(line, 72, placeholder="…")
+    return line[:71] + "…" if short == "…" else short  # a first word too long to keep whole
 
 
 def _clash(sandbox, start, base):

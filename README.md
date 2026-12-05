@@ -32,7 +32,7 @@ For real pull requests, register a GitHub App with the repository permissions **
 .venv/bin/python -m cloud_agent owner/name "Fix the typo in the README"
 ```
 
-The Host clones and pushes with a short-lived token limited to that one repository. Neither the token nor the key enters the Sandbox. The agent pushes to its own `agent/<task>` branch and never merges. The App's write permission would allow more, so protect your default branch with a ruleset.
+The Host clones and pushes with a short-lived token limited to that one repository. Neither the token nor the key enters the Sandbox. If pushing or opening the pull request fails, the work is saved and can be opened again as a draft. The agent pushes to its own `agent/<task>` branch and never merges. The App's write permission would allow more, so protect your default branch with a ruleset. GitHub Actions may run on a pushed branch, with the repository's secrets, before anyone has reviewed the code: check your workflows' triggers. Git LFS is not supported: a new file matching an LFS pattern is committed as a plain file.
 
 ## Models and setup
 

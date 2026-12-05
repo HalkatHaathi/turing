@@ -13,7 +13,9 @@ def git(sandbox, args):
 
 def patch_since(sandbox, base):
     git(sandbox, "add -A")
-    return git(sandbox, f"diff --cached --binary --no-ext-diff --no-textconv {base}")
+    # settings made in the Sandbox must not reshape the patch: without prefixes it applies to other files
+    return git(sandbox, "diff --cached --binary --no-ext-diff --no-textconv --no-color "
+                        f"--src-prefix=a/ --dst-prefix=b/ -U3 --submodule=short {base}")
 
 
 def paths(sandbox, revisions):

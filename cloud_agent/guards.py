@@ -36,7 +36,7 @@ def problem(sandbox, base, start):
     tests = [(old, new) for status, old, new in changes if status != "D" and is_test_file(new)]
     if tests:
         files = " ".join(shlex.quote(path) for pair in tests for path in set(pair))
-        marks = _TEST_LINE.findall(git(sandbox, f"diff --cached -M -U0 --no-ext-diff --no-textconv {base} -- {files}"))
+        marks = _TEST_LINE.findall(git(sandbox, f"diff --cached -M -U0 --no-color --no-ext-diff --no-textconv {base} -- {files}"))
         if marks.count("-") > marks.count("+"):
             return "the change leaves fewer tests than before: restore the removed ones"
     code = [new for status, _, new in changes

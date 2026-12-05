@@ -11,15 +11,12 @@ import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 
+from .provider import _NoRedirect
+
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/(?!\.\.?$)[A-Za-z0-9_.-]+")
 AUTHOR = ("cloud-agent", "cloud-agent@example.invalid")
 TIMEOUT = 600
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    # following one would hand the credential to whatever address the redirect names
-    def redirect_request(self, *args):
-        return None
+MAX_BODY = 60000  # GitHub refuses bodies over 65536 characters
 
 
 class _Refused(RuntimeError):
@@ -50,16 +47,25 @@ class GitHubApp:
         base = self._api("GET", f"/repos/{repo}", token)["default_branch"]
         with tempfile.TemporaryDirectory() as tmp:
             clone = os.path.join(tmp, "repo")
-            self._clone(repo, token, clone)
-            self._git(token, clone, "checkout", "-q", "-b", branch, commit)
-            self._git(token, clone, "apply", "--index", "--binary", "--whitespace=nowarn",
+            # the patch goes into the index only: none of the repository's files are written on the Host,
+            # whose filesystem may not tell apart names the repository does
+            self._clone(repo, token, clone, "--no-checkout")
+            self._git(token, clone, "read-tree", commit)
+            self._git(token, clone, "apply", "--cached", "--binary", "--whitespace=nowarn",
                       input=patch.encode("utf-8", "surrogateescape"))
-            self._git(token, clone, "commit", "-q", "-m", title)
-            self._git(token, clone, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
-        request = {"title": title, "head": branch, "base": base, "body": body, "draft": draft}
+            tree = self._git(token, clone, "write-tree")
+            new = self._git(token, clone, "commit-tree", tree, "-p", commit, "-m", title)
+            # forced, since an earlier attempt may have left this Task's own branch behind
+            self._git(token, clone, "push", "-q", "--force", "origin", f"{new}:refs/heads/{branch}")
+        request = {"title": title, "head": branch, "base": base, "body": body[:MAX_BODY], "draft": draft}
         try:
             return self._api("POST", f"/repos/{repo}/pulls", token, request)["html_url"]
         except _Refused as refused:
+            if refused.status == 422 and "already exists" in str(refused):
+                # an earlier attempt got through and only its answer was lost
+                head = urllib.parse.quote(f"{repo.split('/')[0]}:{branch}", safe="")
+                for found in self._api("GET", f"/repos/{repo}/pulls?head={head}&state=open", token):
+                    return found["html_url"]
             # some plans have no draft pull requests
             if not (draft and refused.status == 422 and "draft" in str(refused).lower()):
                 raise
@@ -78,7 +84,8 @@ class GitHubApp:
                 raise
             raise RuntimeError(f"GitHub knows no installation for {repo}: is the app installed on it?") from None
         return self._api("POST", f"/app/installations/{installation}/access_tokens", jwt,
-                         {"repositories": [repo.split("/")[1]]})["token"]
+                         {"repositories": [repo.split("/")[1]],
+                          "permissions": {"contents": "write", "pull_requests": "write"}})["token"]
 
     def _jwt(self):
         now = int(time.time())
@@ -107,8 +114,8 @@ class GitHubApp:
                 detail = error.read().decode(errors="replace").replace(credential, "[credential]")
             raise _Refused(error.code, detail[:1000]) from None
 
-    def _clone(self, repo, token, target):
-        self._git(token, None, "clone", "-q", "--", f"{self.git_url}/{repo}.git", target)
+    def _clone(self, repo, token, target, *options):
+        self._git(token, None, "clone", "-q", *options, "--", f"{self.git_url}/{repo}.git", target)
 
     def _git(self, token, cwd, *args, input=None):
         basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
@@ -126,6 +133,7 @@ class GitHubApp:
         if done.returncode:
             detail = done.stderr.decode(errors="replace").replace(token, "[token]").replace(basic, "[token]")
             raise RuntimeError(f"git {args[0]} failed: {detail.strip()[-1500:]}")
+        return done.stdout.decode(errors="replace").strip()
 
 
 def _encode(data):
