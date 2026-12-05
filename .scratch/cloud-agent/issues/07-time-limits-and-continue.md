@@ -4,8 +4,10 @@
 
 **Blocked by:** 06
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] 30 idle minutes and 90 minutes maximum are enforced
-- [ ] At 80 minutes a handoff note and Checkpoint are saved and the Task pauses
-- [ ] Continue starts a fresh Sandbox; follow-ups add commits to the same pull request
+- [x] 30 idle minutes and 90 minutes maximum are enforced
+- [x] At 80 minutes a handoff note and Checkpoint are saved and the Task pauses
+- [x] Continue starts a fresh Sandbox; follow-ups add commits to the same pull request
+
+The idle limit is met by removing a Sandbox as soon as its Task stops working. Keeping one warm for 30 idle minutes moves to ticket 14, where a person can use it.

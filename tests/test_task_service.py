@@ -105,11 +105,6 @@ class TaskServiceTest(unittest.TestCase):
         self.assertIn("provider is down", task["reason"])
         self.assertEqual(self.github.pull_requests, [])
 
-    def test_agent_that_never_finishes_is_stopped(self):
-        service, task_id = self.run_task(*[call("read_file", path="greeting.txt")] * 101)
-        self.assertEqual(service.task(task_id)["status"], "unfinished")
-        self.assertIn("100 steps", service.task(task_id)["reason"])
-
     def test_git_warnings_are_not_mistaken_for_changes(self):
         self.run_task(
             call("run_command", command="echo '*.txt eol=lf' > .git/info/attributes && "

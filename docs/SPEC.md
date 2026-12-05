@@ -92,7 +92,10 @@ A **Teammate** submits a **Task** (a GitHub repository and a plain-text request)
 - A committed `.cloud-agent/test.sh` sets the test command; otherwise the agent declares it before it may write files, and the pull request says the agent chose it. The Host runs it before and after. Failures are compared by test name (unittest, pytest, `go test`, TAP, Jest); other failing output blocks, as do runs that were cut short. The agent names already failing tests that the Task must fix.
 - Check tests are registered with their own command; the Host runs and removes them.
 - The Host blocks: removed tests or test files, changes under `.cloud-agent/`, code changes without a test change in a repository that has unit tests, new unit tests in one that has none, and declaring no tests when test files exist. Test recognition is by naming patterns.
-- After 5 failed attempts, or the step cap, the Task ends unfinished with its work saved and a draft pull request on offer.
+- After 5 failed attempts the Task ends unfinished with its work saved and a draft pull request on offer.
+
+- Until the editor and terminal exist, a Sandbox is removed as soon as its Task stops working; then it is kept for up to 30 idle minutes. There is no step cap, only the time limit.
+- A follow-up starts from the pull request branch and adds one commit to it, never overwriting others.
 
 ## Testing Decisions
 

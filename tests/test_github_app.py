@@ -198,6 +198,42 @@ class GitHubAppTest(unittest.TestCase):
                 self.assertEqual(task["status"], "pull_request_opened", task)
                 self.assertEqual(self.requests[-1][3]["title"], title)
 
+    def follow_up(self, before=lambda: None):
+        provider = ScriptedProvider([NO_TESTS, self.CHANGE, say("done")])
+        service = TaskService(self.tmp / "events.db", provider, LocalSandbox, self.github)
+        task_id = service.submit("me/project", "Greet the world")
+        self.existing = [{"html_url": "https://github.test/me/project/pull/1"}]
+        before()
+        provider.replies = iter([call("write_file", path="more.txt", content="more\n"), say("Added more.")] * 3)
+        service.follow_up(task_id, "Add more")
+        return task_id, service.task(task_id)
+
+    def test_a_follow_up_pushes_a_second_commit_to_the_branch(self):
+        task_id, task = self.follow_up()
+        self.assertEqual(task["status"], "pull_request_opened", task)
+        log = git(self.remote, "log", "--format=%s", f"agent/{task_id}").splitlines()
+        self.assertEqual(log, ["Add more", "Greet the world", "init"])
+        self.assertEqual(git(self.remote, "show", f"agent/{task_id}:greeting.txt"), "hello world\n")
+        self.assertEqual(sum(r[0] == "POST" and r[1].endswith("/pulls") for r in self.requests), 1)
+
+    def test_a_follow_up_on_a_closed_pull_request_is_refused_before_any_work(self):
+        _, task = self.follow_up(before=lambda: self.existing.clear())
+        self.assertEqual(task["status"], "failed", task)
+        self.assertIn("no longer open", task["reason"])
+
+    def test_a_follow_up_push_never_overwrites_commits_added_meanwhile(self):
+        self.open(branch="agent/y")
+        self.existing = [{"html_url": "https://github.test/me/project/pull/1"}]
+        old = git(self.remote, "rev-parse", "trunk").strip()
+        with self.assertRaisesRegex(RuntimeError, "moved"):
+            self.github.push("me/project", "agent/y", commit=old, message="m", patch=self.NEW_FILE.format("z"))
+        tip = git(self.remote, "rev-parse", "agent/y").strip()
+        first = self.github.push("me/project", "agent/y", commit=tip, message="m", patch=self.NEW_FILE.format("z"))
+        time.sleep(1.1)
+        again = self.github.push("me/project", "agent/y", commit=tip, message="m", patch=self.NEW_FILE.format("z"))
+        self.assertEqual(first, again, "a push that already got through is not an error")
+        self.assertEqual(len(git(self.remote, "log", "--format=%s", "agent/y").splitlines()), 3)
+
     def test_where_drafts_are_unavailable_the_title_says_it_is_one(self):
         self.refuse_drafts = True
         url = self.github.open_pull_request(

@@ -17,7 +17,9 @@ def main():
     parser = argparse.ArgumentParser(prog="cloud_agent", description=__doc__)
     parser.add_argument("repo", nargs="?", help="owner/name on GitHub, or the path of a local git repository")
     parser.add_argument("request", nargs="?", help="the Task in plain text")
-    parser.add_argument("--resume", metavar="TASK", help="take a paused Task up again")
+    parser.add_argument("--resume", metavar="TASK", help="Continue a paused Task in a new Sandbox")
+    parser.add_argument("--follow-up", nargs=2, metavar=("TASK", "MESSAGE"),
+                        help="ask for more commits on a Task's pull request (repositories on GitHub)")
     parser.add_argument("--script", help="JSON list of replies to use instead of a real model. With the "
                                          "local Sandbox its commands run on THIS machine: read it first.")
     parser.add_argument("--sandbox", choices=["docker", "local"], default="docker")
@@ -53,6 +55,9 @@ def main():
         if args.resume:
             service.resume(args.resume)
             done.append(args.resume)
+        if args.follow_up:
+            service.follow_up(*args.follow_up)
+            done.append(args.follow_up[0])
     except (KeyError, RuntimeError, ValueError) as error:
         parser.error(str(error))
     if args.repo:
@@ -90,11 +95,14 @@ class _GitHubs:
             self.app = GitHubApp(app_id, os.path.join(os.path.dirname(os.path.abspath(self.env_file)), key))
         return self.app
 
-    def checkout(self, repo):
-        return self.of(repo).checkout(repo)
+    def checkout(self, repo, branch=None):
+        return self.of(repo).checkout(repo, branch)
 
     def open_pull_request(self, repo, *args, **named):
         return self.of(repo).open_pull_request(repo, *args, **named)
+
+    def push(self, repo, *args, **named):
+        return self.of(repo).push(repo, *args, **named)
 
 
 if __name__ == "__main__":

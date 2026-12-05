@@ -34,27 +34,20 @@ class GitHubApp:
         self.opener = urllib.request.build_opener(_NoRedirect)
 
     @contextmanager
-    def checkout(self, repo):
-        """A clone of the repository's default branch, holding no credential."""
+    def checkout(self, repo, branch=None):
+        """A clone of the default branch, or of a pull request's branch, holding no credential."""
         token = self._token(repo)
+        if branch and not self._open_pull_request_for(repo, branch, token):
+            raise ValueError(f"the pull request for {branch} is no longer open")
         with tempfile.TemporaryDirectory() as tmp:
-            self._clone(repo, token, tmp)
+            self._clone(repo, token, tmp, *(["--branch", branch] if branch else []))
             yield tmp
 
     def open_pull_request(self, repo, branch, commit, title, body, patch, draft=False):
         """Apply the patch to the commit the work started from, push it as a branch and open a pull request."""
         token = self._token(repo)
         base = self._api("GET", f"/repos/{repo}", token)["default_branch"]
-        with tempfile.TemporaryDirectory() as tmp:
-            clone = os.path.join(tmp, "repo")
-            # the patch goes into the index only: none of the repository's files are written on the Host,
-            # whose filesystem may not tell apart names the repository does
-            self._clone(repo, token, clone, "--no-checkout")
-            self._git(token, clone, "read-tree", commit)
-            self._git(token, clone, "apply", "--cached", "--binary", "--whitespace=nowarn",
-                      input=patch.encode("utf-8", "surrogateescape"))
-            tree = self._git(token, clone, "write-tree")
-            new = self._git(token, clone, "commit-tree", tree, "-p", commit, "-m", title)
+        with self._commit(repo, token, commit, title, patch) as (clone, new):
             # forced, since an earlier attempt may have left this Task's own branch behind
             self._git(token, clone, "push", "-q", "--force", "origin", f"{new}:refs/heads/{branch}")
         request = {"title": title, "head": branch, "base": base, "body": body[:MAX_BODY], "draft": draft}
@@ -63,14 +56,51 @@ class GitHubApp:
         except _Refused as refused:
             if refused.status == 422 and "already exists" in str(refused):
                 # an earlier attempt got through and only its answer was lost
-                head = urllib.parse.quote(f"{repo.split('/')[0]}:{branch}", safe="")
-                for found in self._api("GET", f"/repos/{repo}/pulls?head={head}&state=open", token):
-                    return found["html_url"]
+                found = self._open_pull_request_for(repo, branch, token)
+                if found:
+                    return found
             # some plans have no draft pull requests
             if not (draft and refused.status == 422 and "draft" in str(refused).lower()):
                 raise
             request.update(draft=False, title=f"[Draft] {title}")
             return self._api("POST", f"/repos/{repo}/pulls", token, request)["html_url"]
+
+    def push(self, repo, branch, commit, message, patch):
+        """Add the patch as one commit on top of `commit`, the tip of an open pull request's branch."""
+        token = self._token(repo)
+        url = self._open_pull_request_for(repo, branch, token)
+        if not url:
+            raise RuntimeError(f"the pull request for {branch} is no longer open")
+        with self._commit(repo, token, commit, message, patch) as (clone, new):
+            tip = self._git(token, clone, "rev-parse", f"origin/{branch}")
+            if tip != commit:
+                same = self._git(token, clone, "rev-parse", f"{tip}^", f"{tip}^{{tree}}")
+                if same == self._git(token, clone, "rev-parse", f"{new}^", f"{new}^{{tree}}"):
+                    return url  # an earlier attempt got through before it could be recorded
+                raise RuntimeError(f"{branch} has moved since this work began; send the follow-up again")
+            # not forced: commits that other people add are never overwritten
+            self._git(token, clone, "push", "-q", "origin", f"{new}:refs/heads/{branch}")
+        return url
+
+    @contextmanager
+    def _commit(self, repo, token, parent, message, patch):
+        """A scratch clone holding a new commit of the patch on top of parent."""
+        with tempfile.TemporaryDirectory() as tmp:
+            clone = os.path.join(tmp, "repo")
+            # the patch goes into the index only: none of the repository's files are written on the Host,
+            # whose filesystem may not tell apart names the repository does
+            self._clone(repo, token, clone, "--no-checkout")
+            self._git(token, clone, "read-tree", parent)
+            self._git(token, clone, "apply", "--cached", "--binary", "--whitespace=nowarn",
+                      input=patch.encode("utf-8", "surrogateescape"))
+            tree = self._git(token, clone, "write-tree")
+            yield clone, self._git(token, clone, "commit-tree", tree, "-p", parent, "-m", message)
+
+    def _open_pull_request_for(self, repo, branch, token):
+        head = urllib.parse.quote(f"{repo.split('/')[0]}:{branch}", safe="")
+        for found in self._api("GET", f"/repos/{repo}/pulls?head={head}&state=open", token):
+            return found["html_url"]
+        return None
 
     def _token(self, repo):
         """A short-lived token that works on this one repository."""

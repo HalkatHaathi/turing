@@ -4,7 +4,7 @@ Hand it a repository and a task, and get a pull request. Design: [docs/SPEC.md](
 
 ## Status
 
-Done: tickets 01 (core flow), 02 (real model, OpenAI-compatible), 03 (Docker Sandbox), 04 (real pull requests), 05 (testing rules) and 06 (surviving crashes).
+Done: tickets 01 (core flow), 02 (real model, OpenAI-compatible), 03 (Docker Sandbox), 04 (real pull requests), 05 (testing rules), 06 (surviving crashes) and 07 (time limits and follow-ups).
 
 ## Run
 
@@ -55,6 +55,18 @@ A failing Provider or clone, a lost Sandbox or a stopped Host is retried at most
 ```
 
 Running the command with no arguments only finishes interrupted Tasks. One process at a time may use an Event log. Beside `events.db`, DBOS keeps `events.db.dbos`.
+
+## Time limits and follow-ups
+
+A Sandbox is removed as soon as its Task stops working: when the pull request opens, or the Task pauses or fails. After 80 minutes nothing new is started: the agent writes a handoff note and the Task pauses. A Sandbox removes itself at 90 minutes whatever it is doing. `--resume TASK_ID` continues in a new Sandbox, with the changes and the note. There is no limit on the number of steps.
+
+Ask for more work on an open pull request, which arrives as another commit on its branch:
+
+```bash
+.venv/bin/python -m cloud_agent --follow-up TASK_ID "Also handle negative numbers"
+```
+
+The follow-up starts from the branch as it is now, including commits other people added, and never overwrites them. It is refused once the pull request is closed or merged. Its description and test report go into the commit message; the pull request's own description is not updated. From the command line this works for GitHub repositories only.
 
 ## Testing rules
 

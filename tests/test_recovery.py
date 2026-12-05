@@ -129,10 +129,10 @@ class RecoveryTest(unittest.TestCase):
     def test_a_clone_that_fails_once_is_retried(self):
         real, failures = self.github.checkout, [RuntimeError("network is down")]
 
-        def checkout(repo):
+        def checkout(repo, branch=None):
             if failures:
                 raise failures.pop()
-            return real(repo)
+            return real(repo, branch)
 
         self.github.checkout = checkout
         service, task_id = self.run_task(WRITE, say("done"))

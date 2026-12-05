@@ -1,8 +1,10 @@
 """Stand-ins for the three external systems: Provider, Sandbox and GitHub."""
 import os
+import shutil
 import signal
 import subprocess
 import tempfile
+import weakref
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -76,20 +78,54 @@ class LocalSandbox:
 
 
 class RecordingGitHub:
-    """Clones local git repositories and records pull requests without opening them."""
+    """Clones local git repositories and records pull requests without opening them.
+
+    Their branches live in a scratch copy for as long as this object does.
+    """
 
     def __init__(self):
-        self.pull_requests = []
+        self.pull_requests, self.pushes = [], []
+        self._remotes = {}  # repo -> scratch bare repository holding the branches
 
     @contextmanager
-    def checkout(self, repo):
+    def checkout(self, repo, branch=None):
+        if branch and repo not in self._remotes:
+            raise ValueError("a recorded pull request cannot be followed up after a restart")
         with tempfile.TemporaryDirectory() as tmp:
-            subprocess.run(["git", "clone", "-q", "--no-hardlinks", "--", repo, tmp], check=True)
+            source = self._remotes[repo] if branch else repo
+            only = ["--branch", branch] if branch else []
+            _git("clone", "-q", "--no-hardlinks", *only, "--", source, tmp)
             yield tmp
 
     def open_pull_request(self, repo, branch, commit, title, body, patch, draft=False):
         url = f"fake://pull/{branch}"
+        self._commit(repo, branch, commit, title, patch)
         self.pull_requests.append(
             {"url": url, "repo": repo, "branch": branch, "title": title, "body": body, "patch": patch,
              "draft": draft})
         return url
+
+    def push(self, repo, branch, commit, message, patch):
+        self._commit(repo, branch, commit, message, patch)
+        self.pushes.append({"repo": repo, "branch": branch, "message": message, "patch": patch})
+        return f"fake://pull/{branch}"
+
+    def _commit(self, repo, branch, parent, message, patch):
+        if repo not in self._remotes:
+            self._remotes[repo] = tempfile.mkdtemp()
+            weakref.finalize(self, shutil.rmtree, self._remotes[repo], True)
+            _git("clone", "-q", "--bare", "--no-hardlinks", "--", repo, self._remotes[repo])
+        with tempfile.TemporaryDirectory() as tmp:
+            _git("clone", "-q", "--no-checkout", self._remotes[repo], tmp)
+            _git("read-tree", parent, cwd=tmp)
+            _git("apply", "--cached", "--binary", "--whitespace=nowarn", cwd=tmp,
+                 input=patch.encode("utf-8", "surrogateescape"))
+            tree = _git("write-tree", cwd=tmp)
+            new = _git("-c", "user.name=cloud-agent", "-c", "user.email=cloud-agent@example.invalid",
+                       "commit-tree", tree, "-p", parent, "-m", message, cwd=tmp)
+            _git("push", "-q", "--force", "origin", f"{new}:refs/heads/{branch}", cwd=tmp)
+
+
+def _git(*args, cwd=None, input=None):
+    done = subprocess.run(["git", *args], cwd=cwd, input=input, check=True, capture_output=True)
+    return done.stdout.decode().strip()

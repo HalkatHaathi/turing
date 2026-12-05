@@ -58,6 +58,9 @@ class Testing:
                 self.checks[event["path"]] = event["command"]
             elif event["type"] == "checkpoint":
                 self.saved = event["patch"]
+            elif event["type"] == "finished" and event.get("pull_request"):
+                if event["status"] != "no_changes":  # the work is on the branch now
+                    self.saved, self.checks = "", {}
 
     def restore_changes(self):
         if self.saved:

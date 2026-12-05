@@ -18,6 +18,11 @@ SETUP_TIMEOUT = 600
 RESUMES = 2
 # seconds before the first of these, twice that before the second, so that a passing fault can pass
 RETRY_WAIT = 15
+# seconds of a Sandbox's life after which nothing new is started; it removes itself at 90 minutes
+HAND_OFF_AFTER = 80 * 60
+TIME_UP = "the Sandbox reached its time limit; Continue to carry on in a new one"
+# what begins a new stretch of work, with its own resumes
+_NEW_WORK = ("continued", "followup")
 # DBOS is one per process, so one service at a time is the live one
 _live = None
 
@@ -31,11 +36,12 @@ def _task_workflow(task_id):
 class TaskService:
     """The one public way to submit Tasks and see what happened to them."""
 
-    def __init__(self, db_path, provider, new_sandbox, github):
+    def __init__(self, db_path, provider, new_sandbox, github, clock=time.monotonic):
         self.log = EventLog(db_path)
         self.provider = provider
         self.new_sandbox = new_sandbox
         self.github = github
+        self.clock = clock
         self._activate()
 
     def submit(self, repo, request):
@@ -46,8 +52,19 @@ class TaskService:
         self._start(task_id, task_id)
         return task_id
 
+    def follow_up(self, task_id, message):
+        """Ask for more work on a Task's pull request; it arrives there as further commits."""
+        self._activate()
+        task = self.task(task_id)
+        if task["status"] in ("running", "paused") or not task["pull_request"]:
+            raise ValueError(f"Task {task_id} has no pull request to follow up, or is not at rest")
+        if not message.strip():
+            raise ValueError("say what the follow-up should do")
+        self.log.append(task_id, "followup", text=message)
+        self._start(task_id, self._workflow_id(task_id))
+
     def resume(self, task_id):
-        """Take a paused Task up again, once a person has dealt with the reason."""
+        """Continue a paused Task in a new Sandbox, once a person has dealt with the reason."""
         self._activate()
         if self.task(task_id)["status"] != "paused":
             raise ValueError(f"Task {task_id} is not paused")
@@ -102,7 +119,7 @@ class TaskService:
         DBOS.launch()
 
     def _workflow_id(self, task_id):
-        times = sum(e["type"] == "continued" for e in self.events(task_id))
+        times = sum(e["type"] in _NEW_WORK for e in self.events(task_id))
         return f"{task_id}.{times}" if times else task_id
 
     def _start(self, task_id, workflow_id):
@@ -114,7 +131,7 @@ class TaskService:
         """Attempt the Task until it ends, or has been resumed as often as it may be."""
         while self.task(task_id)["status"] == "running":
             events = self.events(task_id)
-            since = events[max((i for i, e in enumerate(events) if e["type"] == "continued"), default=0):]
+            since = events[max((i for i, e in enumerate(events) if e["type"] in _NEW_WORK), default=0):]
             attempts = [i for i, e in enumerate(since) if e["type"] == "attempt"]
             if len(attempts) > RESUMES:
                 why = [e["reason"] for e in since[attempts[-1]:] if e["type"] == "interrupted"]
@@ -160,63 +177,89 @@ class TaskService:
         fresh = {"status": "running", "reason": None, "pull_request": None, "draft_available": False}
         task = dict(fresh)
         for event in events:
-            if event["type"] == "continued":
-                task = dict(fresh)
+            if event["type"] in _NEW_WORK:  # the pull request outlives the work that opened it
+                task = {**fresh, "pull_request": task["pull_request"]}
             elif event["type"] == "finished":
                 task.update({k: v for k, v in event.items() if k != "type"})
         return task
 
     def _work(self, task_id):
-        """One attempt, carrying on from whatever the Event log says was done before."""
+        """One attempt in a new Sandbox, carrying on from what the Event log says was done before."""
+        with self._sandbox() as sandbox:
+            born = self.clock()
+
+            def check_time():
+                if self.clock() - born >= HAND_OFF_AFTER:
+                    raise loop.OutOfTime(TIME_UP)
+
+            try:
+                self._work_in(task_id, sandbox, check_time)
+            except loop.Interrupted as error:
+                # a Sandbox that dies of old age is not a fault to resume from by itself
+                if self.clock() - born >= HAND_OFF_AFTER:
+                    raise loop.NeedsPerson(f"{TIME_UP} ({error})") from None
+                raise
+
+    def _work_in(self, task_id, sandbox, check_time):
         events = self.events(task_id)
         repo, request = events[0]["repo"], events[0]["request"]
-        earlier = [e for e in events if e["type"] == "sandbox_ready"]
-        with self._sandbox() as sandbox:
-            try:
-                with self.github.checkout(repo) as source:
-                    sandbox.upload(source)
-            except (ValueError, loop.Interrupted):  # a repository named wrongly stays wrong
-                raise
-            except Exception as error:
-                raise loop.Interrupted(f"{type(error).__name__}: {error}") from None
-            if earlier:  # the repository may have moved on since the work began
-                git(sandbox, f"checkout -q {earlier[0]['commit']}")
-            start = git(sandbox, "rev-parse HEAD").strip()
-            self._set_up(task_id, sandbox)
-            git(sandbox, "add -A")
-            base = git(sandbox, "write-tree").strip()
-            self.log.append(task_id, "sandbox_ready", base=base, commit=start)
-            testing = Testing(task_id, self.log, sandbox, base, start)
-            testing.recall(events)
-            testing.use_repository_script()
-            testing.restore_changes()
+        followups = [i for i, e in enumerate(events) if e["type"] == "followup"]
+        since = events[followups[-1]:] if followups else events
+        branch = f"agent/{task_id}" if followups else None
+        earlier = [e for e in since if e["type"] == "sandbox_ready"]
+        try:
+            with self.github.checkout(repo, branch) as source:
+                sandbox.upload(source)
+        except (ValueError, loop.Interrupted):  # a repository named wrongly stays wrong
+            raise
+        except Exception as error:
+            raise loop.Interrupted(f"{type(error).__name__}: {error}") from None
+        if earlier:  # the repository may have moved on since the work began
+            git(sandbox, f"checkout -q {earlier[0]['commit']}")
+        start = git(sandbox, "rev-parse HEAD").strip()
+        self._set_up(task_id, sandbox)
+        git(sandbox, "add -A")
+        base = git(sandbox, "write-tree").strip()
+        self.log.append(task_id, "sandbox_ready", base=base, commit=start)
+        testing = Testing(task_id, self.log, sandbox, base, start)
+        testing.recall(events)
+        testing.use_repository_script()
+        testing.restore_changes()
 
-            def save_work():
-                testing.remove_check_tests()
-                return self._save(task_id, sandbox, start, base, patch_since(sandbox, base))
+        def save_work():
+            testing.remove_check_tests()
+            return self._save(task_id, sandbox, start, base, patch_since(sandbox, base))
 
-            try:
-                final_reply = loop.run(task_id, self.log, self.provider, sandbox, testing, resumed=bool(earlier))
-            except loop.Unfinished as unfinished:
-                saved = save_work()
-                self._finish(task_id, "unfinished", reason=str(unfinished), draft_available=saved)
-                return
-            except Exception:
-                with suppress(Exception):  # keep what we can, but report the original failure
-                    save_work()
-                raise
-            if not testing.patch:
-                self._finish(task_id, "no_changes", reason=final_reply or "the agent made no changes")
-                return
-            if not self._save(task_id, sandbox, start, base, testing.patch):
-                raise RuntimeError("no pull request: the agent changed files that the setup script also changed: "
-                                   + ", ".join(sorted(_clash(sandbox, start, base))))
-            try:
-                url = self._open(task_id, repo, start, request, f"{final_reply}\n\n{testing.report}", testing.patch)
-            except Exception as error:  # the work is saved, so it can be offered again
-                self._finish(task_id, "failed", reason=f"{type(error).__name__}: {error}", draft_available=True)
-                return
-            self._finish(task_id, "pull_request_opened", pull_request=url)
+        try:
+            final_reply = loop.run(task_id, self.log, self.provider, sandbox, testing,
+                                   resumed=bool(earlier), check_time=check_time)
+        except loop.Unfinished as unfinished:
+            saved = save_work()
+            # with a pull request already open there is nothing separate to offer as a draft
+            self._finish(task_id, "unfinished", reason=str(unfinished), draft_available=saved and not followups)
+            return
+        except Exception:
+            with suppress(Exception):  # keep what we can, but report the original failure
+                save_work()
+            raise
+        if not testing.patch:
+            self._finish(task_id, "no_changes", reason=final_reply or "the agent made no changes")
+            return
+        if not self._save(task_id, sandbox, start, base, testing.patch):
+            raise RuntimeError("no pull request: the agent changed files that the setup script also changed: "
+                               + ", ".join(sorted(_clash(sandbox, start, base))))
+        body = f"{final_reply}\n\n{testing.report}"
+        try:
+            if followups:
+                message = f"{_title(events[followups[-1]]['text'])}\n\n{body}"
+                url = self.github.push(repo, branch, commit=start, message=message, patch=testing.patch)
+            else:
+                url = self._open(task_id, repo, start, request, body, testing.patch)
+        except Exception as error:  # the work is saved: as a draft, or for the next follow-up
+            self._finish(task_id, "failed", reason=f"{type(error).__name__}: {error}",
+                         draft_available=not followups)
+            return
+        self._finish(task_id, "pull_request_opened", pull_request=url)
 
     @contextmanager
     def _sandbox(self):

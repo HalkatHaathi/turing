@@ -48,13 +48,12 @@ class OpenAIProvider:
                                             else f"{type(error).__name__}: {error}")) from None
 
     def _complete(self, messages, tools):
-        answer = self._post({
-            "model": self.model,
-            "messages": [_to_openai(m) for m in messages],
-            "tools": [{"type": "function", "function": {
+        body = {"model": self.model, "messages": [_to_openai(m) for m in messages]}
+        if tools:  # some servers refuse an empty list
+            body["tools"] = [{"type": "function", "function": {
                 "name": t["name"], "description": t["description"], "parameters": t["input_schema"]}}
-                for t in tools],
-        })
+                for t in tools]
+        answer = self._post(body)
         try:
             choice = answer["choices"][0]
             if choice.get("finish_reason") in INCOMPLETE:

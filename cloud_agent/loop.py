@@ -1,7 +1,5 @@
 """The Agent loop: model calls and tool use, with the Event log as its only memory."""
 
-# shortcut: a fixed step cap, replaced by the 90-minute limit in ticket 07
-MAX_STEPS = 100
 # how often the agent may claim to be done and be shown wrong
 MAX_ATTEMPTS = 5
 # shortcut: long output is cut, proper context management is ticket 16
@@ -17,6 +15,9 @@ If the repository already has unit tests, also add tests for your change to them
 When you are finished, reply without tool calls, describing what you changed and how you verified it."""
 
 
+HAND_OFF = ("The time for this Sandbox is nearly up. Reply with a short handoff note for whoever continues: "
+            "what is done, what remains, and anything learned that would otherwise be lost.")
+FOLLOW_UP = "A follow-up on your pull request; a new Sandbox holds its branch:\n"
 RESTORED = ("The work was interrupted and continues in a new Sandbox. Your file changes were restored; "
             "anything installed or running was not, nor were commits or stashes made there "
             "(committed changes are kept as changes; stashed ones are lost).")
@@ -32,6 +33,10 @@ class SandboxLost(Interrupted):
 
 class NeedsPerson(Exception):
     """Trying again cannot help until a person changes something, such as the API key."""
+
+
+class OutOfTime(NeedsPerson):
+    """The Sandbox's time is nearly up; a person decides whether to Continue."""
 
 
 class Unfinished(Exception):
@@ -55,35 +60,45 @@ TOOLS = [
 ]
 
 
-def run(task_id, log, provider, sandbox, testing, resumed=False):
-    """Work on the Task until the model is done and the testing rules agree; return its last message."""
+def run(task_id, log, provider, sandbox, testing, resumed=False, check_time=lambda: None):
+    """Work on the Task until the model is done and the testing rules agree; return its last message.
+
+    check_time raises OutOfTime once nothing new should be started.
+    """
+    try:
+        return _run(task_id, log, provider, sandbox, testing, resumed, check_time)
+    except OutOfTime:
+        _hand_off(task_id, log, provider)
+        raise
+
+
+def _run(task_id, log, provider, sandbox, testing, resumed, check_time):
     reply = _unhandled(log.read(task_id))
     if reply and reply["tool_calls"]:
-        _take_up(task_id, log, sandbox, testing, reply)
+        _take_up(task_id, log, sandbox, testing, reply, check_time)
         reply = None
     if resumed:
         log.append(task_id, "restored")
     while True:
         if reply is None:
+            check_time()
             reply = _ask(task_id, log, provider)
         if not reply["tool_calls"]:
             problem = testing.verify(reply["text"])
             if problem is None:
                 return reply["text"]
-            if _count(log.read(task_id), "feedback") + 1 >= MAX_ATTEMPTS:
+            if _count(_round(log.read(task_id)), "feedback") + 1 >= MAX_ATTEMPTS:
                 raise Unfinished(f"still not passing after {MAX_ATTEMPTS} attempts: {problem}")
             log.append(task_id, "feedback", text=problem)
         for call in reply["tool_calls"]:
+            check_time()
             _step(task_id, log, sandbox, testing, call)
         reply = None
 
 
 def _ask(task_id, log, provider):
-    events = log.read(task_id)
-    if _count(events, "reply") >= MAX_STEPS:
-        raise Unfinished(f"the agent did not finish within {MAX_STEPS} steps")
     try:
-        reply = provider.complete(_messages(events), TOOLS)
+        reply = provider.complete(_messages(log.read(task_id)), TOOLS)
     except NeedsPerson:
         raise
     except Exception as error:
@@ -92,12 +107,34 @@ def _ask(task_id, log, provider):
     return reply
 
 
+def _hand_off(task_id, log, provider):
+    events = log.read(task_id)
+    messages = _messages(events)
+    reply = _unhandled(events)
+    if reply:  # every call needs an answer before the model can be asked anything
+        done = _count(_since_last_reply(events), "tool_result")
+        messages += [{"role": "tool", "id": call["id"], "output": "not run yet"}
+                     for call in reply["tool_calls"][done:]]
+    try:
+        note = provider.complete(messages + [{"role": "user", "text": HAND_OFF}], [])["text"]
+    except Exception:  # the Checkpoint is what matters; the Task pauses with or without a note
+        note = ""
+    log.append(task_id, "handoff", text=note)
+
+
+def _round(events):
+    """The events since the latest follow-up, or all of them."""
+    starts = [i for i, event in enumerate(events) if event["type"] == "followup"]
+    return events[starts[-1]:] if starts else events
+
+
 def _count(events, type):
     return sum(event["type"] == type for event in events)
 
 
 def _unhandled(events):
     """The last reply, if an earlier attempt stopped before it had been fully acted on."""
+    events = _round(events)
     for index in reversed(range(len(events))):
         if events[index]["type"] == "reply":
             reply, after = events[index], events[index + 1:]
@@ -109,10 +146,13 @@ def _unhandled(events):
     return None
 
 
-def _take_up(task_id, log, sandbox, testing, reply):
+def _since_last_reply(events):
+    return events[max(i for i, event in enumerate(events) if event["type"] == "reply"):]
+
+
+def _take_up(task_id, log, sandbox, testing, reply, check_time):
     """Answer the calls an earlier attempt left open, without blindly running a command twice."""
-    events = log.read(task_id)
-    since = events[max(i for i, e in enumerate(events) if e["type"] == "reply"):]
+    since = _since_last_reply(log.read(task_id))
     started = {e["id"] for e in since if e["type"] == "tool_started"}
     interrupted = any(e.get("interrupted") for e in since)
     for call in reply["tool_calls"][_count(since, "tool_result"):]:
@@ -127,6 +167,7 @@ def _take_up(task_id, log, sandbox, testing, reply):
         elif call["name"] == "declare_tests" and testing.command is not None and call["id"] in started:
             log.append(task_id, "tool_result", id=call["id"], output=testing.declared())
         else:  # never started, or safe to repeat
+            check_time()
             _step(task_id, log, sandbox, testing, call)
 
 
@@ -169,11 +210,17 @@ def _use(sandbox, testing, call):
 
 def _messages(events):
     messages = [{"role": "system", "text": INSTRUCTIONS}]
+    note = ""  # the handoff note not yet passed on
     for event in events:
         if event["type"] == "submitted":
             messages.append({"role": "user", "text": event["request"]})
+        elif event["type"] == "followup":
+            messages.append({"role": "user", "text": FOLLOW_UP + event["text"]})
+        elif event["type"] == "handoff":
+            note = event["text"]
         elif event["type"] == "restored":
-            messages.append({"role": "user", "text": RESTORED})
+            left = f"\nThe handoff note from before:\n{note}" if note else ""
+            messages.append({"role": "user", "text": RESTORED + left})
         elif event["type"] == "feedback":
             messages.append({"role": "user", "text": f"Not done yet. {event['text']}"})
         elif event["type"] == "reply":
