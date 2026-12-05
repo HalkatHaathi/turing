@@ -43,11 +43,15 @@ class Testing:
         self.patch = ""
         self.report = ""
         self.saved = ""  # the changes as of the last Checkpoint
+        self.outdated = False  # the baseline was measured before the branch took its present shape
 
     def recall(self, events):
         """Take over what an earlier attempt established, from the Event log."""
         for event in events:
-            if event["type"] == "baseline":
+            if event["type"] == "followup":
+                self.required, self.outdated = set(), True
+            elif event["type"] == "baseline":
+                self.outdated = False
                 self.command, self.from_repository = event["command"], event["from_repository"]
                 self.baseline = (event["exit_code"], set(event["failing"]))
             elif event["type"] == "no_tests":
@@ -58,13 +62,22 @@ class Testing:
                 self.checks[event["path"]] = event["command"]
             elif event["type"] == "checkpoint":
                 self.saved = event["patch"]
-            elif event["type"] == "finished" and event.get("pull_request"):
-                if event["status"] != "no_changes":  # the work is on the branch now
-                    self.saved, self.checks = "", {}
+            elif event["type"] == "dropped" or (event["type"] == "finished" and event.get("pull_request")):
+                self.saved, self.checks = "", {}  # on the branch now, or given up
+
+    def measure_again(self):
+        """A follow-up is judged against the branch as it stands before its first change."""
+        if self.outdated and self.command:
+            self._baseline(self.command, self.from_repository)
+            self.outdated = False
 
     def restore_changes(self):
         if self.saved:
             restore(self.sandbox, self.saved)
+
+    def drop_changes(self):
+        self.saved, self.checks = "", {}
+        self.log.append(self.task_id, "dropped")
 
     def declared(self):
         if not self.command:

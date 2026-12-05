@@ -60,7 +60,7 @@ class DockerSandboxTest(unittest.TestCase):
         left = subprocess.run([sys.executable, "-c", leave], cwd=Path(__file__).parent.parent,
                               capture_output=True, text=True, timeout=120).stdout.strip()
         listed = lambda: subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}}"],
-                                        capture_output=True, text=True).stdout.split()
+                                        capture_output=True, text=True, timeout=60).stdout.split()
         self.assertIn(left, listed())
         with DockerSandbox() as mine:
             with DockerSandbox():

@@ -36,8 +36,8 @@ FILE_TIMEOUT = 60
 MAX_BYTES = 10_000_000
 CPUS = "1"
 MEMORY = "2g"
-# the backstop for containers that nothing else removes
-# shortcut: the container just exits at this age, saving work before then and idle stops are ticket 07
+# the container exits at this age whatever it is doing, the backstop for any that nothing else removes;
+# the Task service stops starting work before then
 MAX_SECONDS = 90 * 60
 # only what package installs need
 CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID")

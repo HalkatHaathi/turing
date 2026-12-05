@@ -15,8 +15,10 @@ If the repository already has unit tests, also add tests for your change to them
 When you are finished, reply without tool calls, describing what you changed and how you verified it."""
 
 
-HAND_OFF = ("The time for this Sandbox is nearly up. Reply with a short handoff note for whoever continues: "
-            "what is done, what remains, and anything learned that would otherwise be lost.")
+HAND_OFF = ("The time for this Sandbox is nearly up. Without calling any tool, reply with a short handoff note "
+            "for whoever continues: what is done, what remains, and anything learned that would otherwise be lost.")
+DROPPED = ("Changes saved from earlier could not be applied to the branch as it is now: they may already be on "
+           "it, or conflict with it. Check what it holds.")
 FOLLOW_UP = "A follow-up on your pull request; a new Sandbox holds its branch:\n"
 RESTORED = ("The work was interrupted and continues in a new Sandbox. Your file changes were restored; "
             "anything installed or running was not, nor were commits or stashes made there "
@@ -66,7 +68,11 @@ def run(task_id, log, provider, sandbox, testing, resumed=False, check_time=lamb
     check_time raises OutOfTime once nothing new should be started.
     """
     try:
-        return _run(task_id, log, provider, sandbox, testing, resumed, check_time)
+        try:
+            return _run(task_id, log, provider, sandbox, testing, resumed, check_time)
+        except Interrupted:
+            check_time()  # a Sandbox that dies of old age is not a fault to resume from by itself
+            raise
     except OutOfTime:
         _hand_off(task_id, log, provider)
         raise
@@ -84,10 +90,11 @@ def _run(task_id, log, provider, sandbox, testing, resumed, check_time):
             check_time()
             reply = _ask(task_id, log, provider)
         if not reply["tool_calls"]:
+            check_time()  # the tests may take long
             problem = testing.verify(reply["text"])
             if problem is None:
                 return reply["text"]
-            if _count(_round(log.read(task_id)), "feedback") + 1 >= MAX_ATTEMPTS:
+            if _count(since_followup(log.read(task_id)), "feedback") + 1 >= MAX_ATTEMPTS:
                 raise Unfinished(f"still not passing after {MAX_ATTEMPTS} attempts: {problem}")
             log.append(task_id, "feedback", text=problem)
         for call in reply["tool_calls"]:
@@ -108,21 +115,27 @@ def _ask(task_id, log, provider):
 
 
 def _hand_off(task_id, log, provider):
-    events = log.read(task_id)
-    messages = _messages(events)
-    reply = _unhandled(events)
-    if reply:  # every call needs an answer before the model can be asked anything
-        done = _count(_since_last_reply(events), "tool_result")
-        messages += [{"role": "tool", "id": call["id"], "output": "not run yet"}
-                     for call in reply["tool_calls"][done:]]
+    messages = _messages(log.read(task_id))
+    messages += _answers_owed(messages)
     try:
-        note = provider.complete(messages + [{"role": "user", "text": HAND_OFF}], [])["text"]
+        # the tools stay listed, as some servers refuse a history of calls without them
+        note = provider.complete(messages + [{"role": "user", "text": HAND_OFF}], TOOLS)["text"]
     except Exception:  # the Checkpoint is what matters; the Task pauses with or without a note
         note = ""
     log.append(task_id, "handoff", text=note)
 
 
-def _round(events):
+def _answers_owed(messages):
+    """Stand-in results for calls never run: nothing else may follow a call that has no answer."""
+    for index in reversed(range(len(messages))):
+        if messages[index]["role"] == "assistant":
+            answered = sum(message["role"] == "tool" for message in messages[index + 1:])
+            return [{"role": "tool", "id": call["id"], "output": "not run"}
+                    for call in messages[index].get("tool_calls", [])[answered:]]
+    return []
+
+
+def since_followup(events):
     """The events since the latest follow-up, or all of them."""
     starts = [i for i, event in enumerate(events) if event["type"] == "followup"]
     return events[starts[-1]:] if starts else events
@@ -134,7 +147,7 @@ def _count(events, type):
 
 def _unhandled(events):
     """The last reply, if an earlier attempt stopped before it had been fully acted on."""
-    events = _round(events)
+    events = since_followup(events)
     for index in reversed(range(len(events))):
         if events[index]["type"] == "reply":
             reply, after = events[index], events[index + 1:]
@@ -215,12 +228,16 @@ def _messages(events):
         if event["type"] == "submitted":
             messages.append({"role": "user", "text": event["request"]})
         elif event["type"] == "followup":
+            messages += _answers_owed(messages)
             messages.append({"role": "user", "text": FOLLOW_UP + event["text"]})
         elif event["type"] == "handoff":
             note = event["text"]
         elif event["type"] == "restored":
             left = f"\nThe handoff note from before:\n{note}" if note else ""
             messages.append({"role": "user", "text": RESTORED + left})
+            note = ""
+        elif event["type"] == "dropped":
+            messages.append({"role": "user", "text": DROPPED})
         elif event["type"] == "feedback":
             messages.append({"role": "user", "text": f"Not done yet. {event['text']}"})
         elif event["type"] == "reply":

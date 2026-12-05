@@ -29,8 +29,10 @@ _live = None
 
 @DBOS.workflow(name="cloud-agent-task")
 def _task_workflow(task_id):
-    # DBOS runs this again after the Host was stopped; the Event log says where to carry on
-    _live._drive(task_id)
+    # DBOS runs this again after the Host was stopped; the Event log says where to carry on.
+    # Only the workflow of the latest stretch of work may do so
+    if DBOS.workflow_id == _live._workflow_id(task_id):
+        _live._drive(task_id)
 
 
 class TaskService:
@@ -203,8 +205,8 @@ class TaskService:
     def _work_in(self, task_id, sandbox, check_time):
         events = self.events(task_id)
         repo, request = events[0]["repo"], events[0]["request"]
-        followups = [i for i, e in enumerate(events) if e["type"] == "followup"]
-        since = events[followups[-1]:] if followups else events
+        followups = [e for e in events if e["type"] == "followup"]
+        since = loop.since_followup(events)
         branch = f"agent/{task_id}" if followups else None
         earlier = [e for e in since if e["type"] == "sandbox_ready"]
         try:
@@ -224,7 +226,13 @@ class TaskService:
         testing = Testing(task_id, self.log, sandbox, base, start)
         testing.recall(events)
         testing.use_repository_script()
-        testing.restore_changes()
+        testing.measure_again()
+        try:
+            testing.restore_changes()
+        except loop.NeedsPerson:
+            if earlier or not followups:
+                raise
+            testing.drop_changes()  # left by earlier work, and the branch has since moved
 
         def save_work():
             testing.remove_check_tests()
@@ -251,7 +259,7 @@ class TaskService:
         body = f"{final_reply}\n\n{testing.report}"
         try:
             if followups:
-                message = f"{_title(events[followups[-1]]['text'])}\n\n{body}"
+                message = f"{_title(followups[-1]['text'])}\n\n{body}"
                 url = self.github.push(repo, branch, commit=start, message=message, patch=testing.patch)
             else:
                 url = self._open(task_id, repo, start, request, body, testing.patch)

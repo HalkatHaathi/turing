@@ -67,7 +67,6 @@ class LifetimeTest(unittest.TestCase):
         self.assertIn("time limit", task["reason"])
         [note] = self.of(service, task_id, "handoff")
         self.assertEqual(note["text"], "Greeting changed; nothing else remains.")
-        self.assertEqual(self.provider.asked[-1][1], [], "no tools when asking for the note")
         self.assertEqual(self.of(service, task_id, "tool_started")[1:], [], "the late write did not run")
         self.assertEqual(self.github.pull_requests, [])
 
@@ -110,12 +109,97 @@ class LifetimeTest(unittest.TestCase):
         task = service.task(task_id)
         self.assertEqual((task["status"], len(self.of(service, task_id, "attempt"))), ("paused", 1), task)
         self.assertIn("time limit", task["reason"])
+        self.assertEqual(self.of(service, task_id, "handoff")[0]["text"], "never asked")
 
     def test_there_is_no_step_cap_only_the_time_limit(self):
         look = call("read_file", path="greeting.txt")
         service, task_id = self.run_task(*[look] * 150, (81, look), say("note"))
         self.assertEqual(service.task(task_id)["status"], "paused", service.task(task_id))
         self.assertEqual(len(self.of(service, task_id, "reply")), 152)
+
+    def test_an_agent_finishing_after_80_minutes_is_verified_after_continuing(self):
+        service, task_id = self.run_task(WRITE, (81, say("done")), say("note"))
+        self.assertEqual(service.task(task_id)["status"], "paused", service.task(task_id))
+        self.say_next(say("never asked"))
+        service.resume(task_id)
+        self.assertEqual(service.task(task_id)["status"], "pull_request_opened", service.task(task_id))
+        self.assertEqual(self.provider.asked, [])
+
+    def test_a_handoff_note_is_passed_on_once(self):
+        service, task_id = self.run_task(WRITE, (81, call("read_file", path="greeting.txt")), say("NOTE-123"))
+        self.say_next(RuntimeError("down"), say("done"))
+        service.resume(task_id)
+        self.assertEqual(self.asked_text(1).count("NOTE-123"), 1)
+
+    def valid(self, messages):
+        """Every tool call is answered before anyone else speaks."""
+        waiting = 0
+        for message in messages:
+            if message["role"] == "tool":
+                waiting -= 1
+            else:
+                self.assertEqual(waiting, 0, [m["role"] for m in messages])
+                waiting = len(message.get("tool_calls") or [])
+
+    def test_calls_left_open_by_failed_work_do_not_spoil_a_follow_up(self):
+        broken = []
+
+        class Fragile(LocalSandbox):
+            def run(self, command, timeout=120):
+                if command == "fall":
+                    broken.append(True)
+                    raise SandboxLost("gone")
+                return super().run(command, timeout)
+
+        service, task_id = self.run_task(WRITE, say("done"), sandbox=Fragile)
+        checkout = self.github.checkout
+
+        def closed_after_a_fall(repo, branch=None):
+            if broken:
+                raise ValueError("closed")
+            return checkout(repo, branch)
+
+        self.github.checkout = closed_after_a_fall
+        self.say_next(call("run_command", command="fall"))
+        service.follow_up(task_id, "one")
+        self.assertEqual(service.task(task_id)["status"], "failed", service.task(task_id))
+        broken.clear()
+        self.say_next(say("nothing"))
+        service.follow_up(task_id, "two")
+        self.valid(self.provider.asked[0][0])
+
+    def test_saved_work_that_no_longer_fits_the_branch_is_dropped_not_stuck(self):
+        service, task_id = self.opened()
+        push = self.github.push
+
+        def lands_then_raises(*args, **named):
+            push(*args, **named)
+            raise RuntimeError("answer lost")
+
+        self.github.push = lands_then_raises
+        self.say_next(call("write_file", path="more.txt", content="more\n"), say("Added."))
+        service.follow_up(task_id, "Add more")
+        self.github.push = push
+        self.say_next(say("It is there."))
+        service.follow_up(task_id, "Check")
+        task = service.task(task_id)
+        self.assertEqual(task["status"], "no_changes", task)
+        self.assertIn("could not be applied", self.asked_text())
+
+    def test_a_follow_up_measures_failures_against_the_branch_as_it_is(self):
+        (self.repo / "test.sh").write_text('grep -q world greeting.txt || { echo "FAIL: greets"; exit 1; }\n')
+        self.commit("tests")
+        self.provider = Timed([call("declare_tests", command="sh test.sh"), WRITE, say("fixed")], self.clock)
+        service = TaskService(self.tmp / "events.db", self.provider, LocalSandbox, self.github, clock=self.clock)
+        task_id = service.submit(str(self.repo), "Greet the world")
+        self.assertEqual(service.task(task_id)["status"], "pull_request_opened", service.task(task_id))
+        self.say_next(call("write_file", path="greeting.txt", content="bye\n"), *[say("done")] * 5)
+        service.follow_up(task_id, "Say bye")
+        self.assertEqual(service.task(task_id)["status"], "unfinished", service.task(task_id))
+
+    def commit(self, message):
+        for args in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", message]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True)
 
     def opened(self):
         service, task_id = self.run_task(WRITE, say("Greeted the world."))

@@ -66,7 +66,7 @@ Ask for more work on an open pull request, which arrives as another commit on it
 .venv/bin/python -m cloud_agent --follow-up TASK_ID "Also handle negative numbers"
 ```
 
-The follow-up starts from the branch as it is now, including commits other people added, and never overwrites them. It is refused once the pull request is closed or merged. Its description and test report go into the commit message; the pull request's own description is not updated. From the command line this works for GitHub repositories only.
+The follow-up starts from the branch as it is now, including commits other people added, measures test failures there afresh, and never overwrites those commits. Unpushed work left by an earlier follow-up is carried over if it still applies, and dropped, with the agent told, if it does not. It is refused once the pull request is closed or merged. Its description and test report go into the commit message; the pull request's own description is not updated. From the command line this works for GitHub repositories only.
 
 ## Testing rules
 
