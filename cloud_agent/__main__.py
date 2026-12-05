@@ -1,5 +1,5 @@
 """Submit a Task. For owner/name on GitHub a real pull request is opened; for a local
-git repository the pull request is only recorded."""
+git repository the pull request is only recorded. Tasks interrupted earlier are finished first."""
 import argparse
 import json
 import os
@@ -15,8 +15,9 @@ DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 
 def main():
     parser = argparse.ArgumentParser(prog="cloud_agent", description=__doc__)
-    parser.add_argument("repo", help="owner/name on GitHub, or the path of a local git repository")
-    parser.add_argument("request", help="the Task in plain text")
+    parser.add_argument("repo", nargs="?", help="owner/name on GitHub, or the path of a local git repository")
+    parser.add_argument("request", nargs="?", help="the Task in plain text")
+    parser.add_argument("--resume", metavar="TASK", help="take a paused Task up again")
     parser.add_argument("--script", help="JSON list of replies to use instead of a real model. With the "
                                          "local Sandbox its commands run on THIS machine: read it first.")
     parser.add_argument("--sandbox", choices=["docker", "local"], default="docker")
@@ -40,31 +41,58 @@ def main():
         except ValueError as error:
             parser.error(str(error))
 
+    if bool(args.repo) != bool(args.request):
+        parser.error("give both a repository and a request, or neither")
     new_sandbox = DockerSandbox if args.sandbox == "docker" else LocalSandbox
-    if os.path.isdir(args.repo):
-        github = RecordingGitHub()
-    else:
-        settings = read_env(args.env_file)
-        app_id = settings.get("CLOUD_AGENT_GITHUB_APP_ID")
-        key = settings.get("CLOUD_AGENT_GITHUB_PRIVATE_KEY")
-        if not (app_id and key):
-            parser.error(f"{args.repo} is not a local repository; for GitHub set CLOUD_AGENT_GITHUB_APP_ID "
-                         f"and CLOUD_AGENT_GITHUB_PRIVATE_KEY in {args.env_file}")
-        # a relative key path is relative to the settings file
-        key = os.path.join(os.path.dirname(os.path.abspath(args.env_file)), key)
-        try:
-            github = GitHubApp(app_id, key)
-        except ValueError as error:
-            parser.error(str(error))
-    service = TaskService(args.db, provider, new_sandbox, github)
-    task_id = service.submit(args.repo, args.request)
-    for event in service.events(task_id):
-        print(json.dumps(event))
-    for pull_request in getattr(github, "pull_requests", []):
+    github = _GitHubs(args.env_file)
+    try:
+        if args.repo:
+            github.of(args.repo)
+        service = TaskService(args.db, provider, new_sandbox, github)
+        done = service.wait()
+        if args.resume:
+            service.resume(args.resume)
+            done.append(args.resume)
+    except (KeyError, RuntimeError, ValueError) as error:
+        parser.error(str(error))
+    if args.repo:
+        done.append(service.submit(args.repo, args.request))
+    for task_id in done:
+        for event in service.events(task_id):
+            print(json.dumps(event))
+    for pull_request in github.recording.pull_requests:
         print(pull_request["patch"])
-    task = service.task(task_id)
-    print(f"{task['status']}: {task['pull_request'] or task['reason']}")
-    return 1 if task["status"] == "failed" else 0
+    for task_id in done:
+        task = service.task(task_id)
+        print(f"Task {task_id} {task['status']}: {task['pull_request'] or task['reason']}")
+    return 1 if any(service.task(t)["status"] in ("failed", "paused") for t in done) else 0
+
+
+class _GitHubs:
+    """A local directory is only recorded; anything else is a repository on GitHub."""
+
+    def __init__(self, env_file):
+        self.env_file, self.recording, self.app = env_file, RecordingGitHub(), None
+
+    def of(self, repo):
+        if os.path.isdir(repo):
+            return self.recording
+        if self.app is None:
+            settings = read_env(self.env_file)
+            app_id = settings.get("CLOUD_AGENT_GITHUB_APP_ID")
+            key = settings.get("CLOUD_AGENT_GITHUB_PRIVATE_KEY")
+            if not (app_id and key):
+                raise ValueError(f"{repo} is not a local repository; for GitHub set CLOUD_AGENT_GITHUB_APP_ID "
+                                 f"and CLOUD_AGENT_GITHUB_PRIVATE_KEY in {self.env_file}")
+            # a relative key path is relative to the settings file
+            self.app = GitHubApp(app_id, os.path.join(os.path.dirname(os.path.abspath(self.env_file)), key))
+        return self.app
+
+    def checkout(self, repo):
+        return self.of(repo).checkout(repo)
+
+    def open_pull_request(self, repo, *args, **named):
+        return self.of(repo).open_pull_request(repo, *args, **named)
 
 
 if __name__ == "__main__":

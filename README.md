@@ -4,14 +4,18 @@ Hand it a repository and a task, and get a pull request. Design: [docs/SPEC.md](
 
 ## Status
 
-Done: tickets 01 (core flow), 02 (real model, OpenAI-compatible), 03 (Docker Sandbox), 04 (real pull requests) and 05 (testing rules).
+Done: tickets 01 (core flow), 02 (real model, OpenAI-compatible), 03 (Docker Sandbox), 04 (real pull requests), 05 (testing rules) and 06 (surviving crashes).
 
 ## Run
 
-Needs Python 3.13, git, openssl and a running Docker (for example `colima start`). No Python packages are required yet. The first run builds the Sandbox image, which downloads packages.
+Needs Python 3.13, git, openssl and a running Docker (for example `colima start`). One Python package is needed: DBOS. The first run builds the Sandbox image, which downloads packages.
 
 ```bash
 python3.13 -m venv .venv
+```
+
+```bash
+.venv/bin/pip install -r requirements.txt
 ```
 
 ```bash
@@ -32,13 +36,25 @@ For real pull requests, register a GitHub App with the repository permissions **
 .venv/bin/python -m cloud_agent owner/name "Fix the typo in the README"
 ```
 
-The Host clones and pushes with a short-lived token limited to that one repository. Neither the token nor the key enters the Sandbox. If pushing or opening the pull request fails, the work is saved and can be opened again as a draft. The agent pushes to its own `agent/<task>` branch and never merges. The App's write permission would allow more, so protect your default branch with a ruleset. GitHub Actions may run on a pushed branch, with the repository's secrets, before anyone has reviewed the code: check your workflows' triggers. Git LFS is not supported: a new file matching an LFS pattern is committed as a plain file.
+The Host clones and pushes with a short-lived token limited to that one repository. Neither the token nor the key enters the Sandbox. If pushing or opening the pull request fails, the work is saved and can be opened as a draft. The agent pushes to its own `agent/<task>` branch and never merges. The App's write permission would allow more, so protect your default branch with a ruleset. GitHub Actions may run on a pushed branch, with the repository's secrets, before anyone has reviewed the code: check your workflows' triggers. Git LFS is not supported: a new file matching an LFS pattern is committed as a plain file.
 
 ## Models and setup
 
 The model receives your task and whatever it reads in the repository. Check your Provider's data policy before using private code, especially with free models.
 
 A repository may provide `.cloud-agent/setup.sh`, which runs before the agent starts.
+
+## When something goes wrong
+
+Every step is logged in the Event log, and the code changes are saved after each one. If the Host is stopped or killed, the next start finishes the interrupted Tasks first, in a new Sandbox on the commit the work began from, with the changes restored. Installed packages and running processes are not kept; `.cloud-agent/setup.sh` runs again. A command that was running is not repeated: the agent is told it was interrupted.
+
+A failing Provider, a lost Sandbox or a stopped Host is retried at most twice, then the Task is **paused** with the reason. A refused key or an empty balance pauses it at once. After fixing the cause:
+
+```bash
+.venv/bin/python -m cloud_agent --resume TASK_ID
+```
+
+Running the command with no arguments only finishes interrupted Tasks. One process at a time may use an Event log. Beside `events.db`, DBOS keeps `events.db.dbos`.
 
 ## Testing rules
 

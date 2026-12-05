@@ -1,11 +1,18 @@
 """git, as run inside a Sandbox."""
+import shlex
 
 TIMEOUT = 600
 
 
-def git(sandbox, args):
+# an index of our own, so that saving a Checkpoint leaves what the agent sees as staged alone
+_OWN_INDEX = ".git/checkpoint-index"
+_SAVED = ".git/checkpoint.patch"
+
+
+def git(sandbox, args, index=None):
     # stderr is dropped so that git's warnings never become part of a patch
-    code, output = sandbox.run(f"git {args} 2>/dev/null", timeout=TIMEOUT)
+    prefix = f"GIT_INDEX_FILE={index} " if index else ""
+    code, output = sandbox.run(f"{prefix}git {args} 2>/dev/null", timeout=TIMEOUT)
     if code:
         raise RuntimeError(f"`git {args}` failed in the sandbox with exit code {code}")
     return output
@@ -13,9 +20,32 @@ def git(sandbox, args):
 
 def patch_since(sandbox, base):
     git(sandbox, "add -A")
+    return _diff(sandbox, base)
+
+
+def snapshot(sandbox, base, ignored_too=()):
+    """Everything changed since base, including the named files even where git ignores them."""
+    # -p keeps the time stamp git relies on to notice recent edits
+    code, output = sandbox.run(f"cp -p .git/index {_OWN_INDEX}")
+    if code:
+        raise RuntimeError(f"no Checkpoint could be made: {output}")
+    git(sandbox, "add -A", _OWN_INDEX)
+    for path in ignored_too:
+        sandbox.run(f"GIT_INDEX_FILE={_OWN_INDEX} git add -f -- {shlex.quote(path)}")  # may be gone
+    return _diff(sandbox, base, _OWN_INDEX)
+
+
+def restore(sandbox, patch):
+    sandbox.write_file(_SAVED, patch)
+    code, output = sandbox.run(f"git apply --binary --whitespace=nowarn {_SAVED}", timeout=TIMEOUT)
+    if code:
+        raise RuntimeError(f"the saved changes no longer apply: {output[-2000:]}")
+
+
+def _diff(sandbox, base, index=None):
     # settings made in the Sandbox must not reshape the patch: without prefixes it applies to other files
     return git(sandbox, "diff --cached --binary --no-ext-diff --no-textconv --no-color "
-                        f"--src-prefix=a/ --dst-prefix=b/ -U3 --submodule=short {base}")
+                        f"--src-prefix=a/ --dst-prefix=b/ -U3 --submodule=short {base}", index)
 
 
 def paths(sandbox, revisions):

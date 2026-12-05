@@ -2,8 +2,10 @@
 import functools
 import http.server
 import subprocess
+import sys
 import threading
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from cloud_agent import docker_sandbox
@@ -52,13 +54,26 @@ class DockerSandboxTest(unittest.TestCase):
         service, task_id = self.run_task(base.call("write_file", path="Greeting.txt", content="x\n"), base.say("done"))
         self.assertEqual(service.task(task_id)["status"], "pull_request_opened", service.task(task_id))
 
-    def test_a_sandbox_that_dies_stops_the_task(self):
+    def test_a_sandbox_left_by_a_killed_host_is_removed_by_the_next_one(self):
+        leave = ("import os; from cloud_agent.docker_sandbox import DockerSandbox; "
+                 "print(DockerSandbox().__enter__().name, flush=True); os._exit(9)")
+        left = subprocess.run([sys.executable, "-c", leave], cwd=Path(__file__).parent.parent,
+                              capture_output=True, text=True, timeout=120).stdout.strip()
+        listed = lambda: subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}}"],
+                                        capture_output=True, text=True).stdout.split()
+        self.assertIn(left, listed())
+        with DockerSandbox() as mine:
+            with DockerSandbox():
+                self.assertNotIn(left, listed())
+                self.assertIn(mine.name, listed())
+
+    def test_a_sandbox_that_keeps_dying_pauses_the_task(self):
         with mock.patch.object(docker_sandbox, "MAX_SECONDS", 3):
             service, task_id = self.run_task(*[base.call("run_command", command="sleep 6")] * 3, base.say("done"))
         task = service.task(task_id)
-        self.assertEqual(task["status"], "failed")
+        self.assertEqual(task["status"], "paused", task)
         self.assertIn("Sandbox is gone", task["reason"])
-        self.assertLessEqual(len([e for e in service.events(task_id) if e["type"] == "reply"]), 2)
+        self.assertLessEqual(len([e for e in service.events(task_id) if e["type"] == "reply"]), 4)
 
     def test_oversized_output_and_files_that_never_end_are_cut_off(self):
         with mock.patch.object(docker_sandbox, "MAX_BYTES", 1000), \

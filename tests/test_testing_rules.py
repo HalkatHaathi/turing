@@ -98,8 +98,8 @@ exit 1
         self.assertEqual(service.task(task_id)["status"], "unfinished", service.task(task_id))
 
     def test_work_is_saved_when_the_provider_fails(self):
-        service, task_id = self.run_task(call("declare_tests", command=""), GOOD, RuntimeError("down"))
-        self.assertEqual(service.task(task_id)["status"], "failed")
+        service, task_id = self.run_task(call("declare_tests", command=""), GOOD, *[RuntimeError("down")] * 3)
+        self.assertEqual(service.task(task_id)["status"], "paused")
         self.assertIn("+hello world", self.events(service, task_id, "changes")[0]["patch"])
 
     def test_fixing_one_of_two_old_failures_is_not_a_new_failure(self):

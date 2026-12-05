@@ -17,8 +17,20 @@ If the repository already has unit tests, also add tests for your change to them
 When you are finished, reply without tool calls, describing what you changed and how you verified it."""
 
 
-class SandboxLost(Exception):
+RESTORED = ("The work was interrupted and continues in a new Sandbox. Your file changes were restored; "
+            "anything installed or running was not.")
+
+
+class Interrupted(Exception):
+    """A passing fault: the work can be taken up again in a new Sandbox."""
+
+
+class SandboxLost(Interrupted):
     """The Sandbox itself has died, so there is no point telling the agent and carrying on."""
+
+
+class NeedsPerson(Exception):
+    """Trying again cannot help until a person changes something, such as the API key."""
 
 
 class Unfinished(Exception):
@@ -42,24 +54,85 @@ TOOLS = [
 ]
 
 
-def run(task_id, log, provider, sandbox, testing):
+def run(task_id, log, provider, sandbox, testing, resumed=False):
     """Work on the Task until the model is done and the testing rules agree; return its last message."""
-    attempts = 0
-    for _ in range(MAX_STEPS):
-        reply = provider.complete(_messages(log.read(task_id)), TOOLS)
-        log.append(task_id, "reply", text=reply["text"], tool_calls=reply["tool_calls"])
+    reply = _unhandled(log.read(task_id))
+    if reply and reply["tool_calls"]:
+        _take_up(task_id, log, sandbox, testing, reply)
+        reply = None
+    if resumed:
+        log.append(task_id, "restored")
+    while True:
+        if reply is None:
+            reply = _ask(task_id, log, provider)
         if not reply["tool_calls"]:
             problem = testing.verify(reply["text"])
             if problem is None:
                 return reply["text"]
-            attempts += 1
-            if attempts == MAX_ATTEMPTS:
+            if _count(log.read(task_id), "feedback") + 1 >= MAX_ATTEMPTS:
                 raise Unfinished(f"still not passing after {MAX_ATTEMPTS} attempts: {problem}")
             log.append(task_id, "feedback", text=problem)
         for call in reply["tool_calls"]:
-            log.append(task_id, "tool_started", id=call["id"])
-            log.append(task_id, "tool_result", id=call["id"], output=_cut(_use(sandbox, testing, call)))
-    raise Unfinished(f"the agent did not finish within {MAX_STEPS} steps")
+            _step(task_id, log, sandbox, testing, call)
+        reply = None
+
+
+def _ask(task_id, log, provider):
+    events = log.read(task_id)
+    if _count(events, "reply") >= MAX_STEPS:
+        raise Unfinished(f"the agent did not finish within {MAX_STEPS} steps")
+    try:
+        reply = provider.complete(_messages(events), TOOLS)
+    except NeedsPerson:
+        raise
+    except Exception as error:
+        raise Interrupted(f"{type(error).__name__}: {error}") from None
+    log.append(task_id, "reply", text=reply["text"], tool_calls=reply["tool_calls"])
+    return reply
+
+
+def _count(events, type):
+    return sum(event["type"] == type for event in events)
+
+
+def _unhandled(events):
+    """The last reply, if an earlier attempt stopped before it had been fully acted on."""
+    for index in reversed(range(len(events))):
+        if events[index]["type"] == "reply":
+            reply, after = events[index], events[index + 1:]
+            if reply["tool_calls"]:
+                done = _count(after, "tool_result") >= len(reply["tool_calls"])
+            else:
+                done = _count(after, "feedback") > 0
+            return None if done else reply
+    return None
+
+
+def _take_up(task_id, log, sandbox, testing, reply):
+    """Answer the calls an earlier attempt left open, without blindly running a command twice."""
+    events = log.read(task_id)
+    since = events[max(i for i, e in enumerate(events) if e["type"] == "reply"):]
+    started = {e["id"] for e in since if e["type"] == "tool_started"}
+    interrupted = False
+    for call in reply["tool_calls"][_count(since, "tool_result"):]:
+        if interrupted:
+            log.append(task_id, "tool_result", id=call["id"],
+                       output="not run: an earlier command was interrupted")
+        elif call["id"] in started and call["name"] == "run_command":
+            interrupted = True
+            log.append(task_id, "tool_result", id=call["id"],
+                       output="interrupted: this command was running when the work stopped, so it may have "
+                              "run in part or in full. Check its effects before running it again.")
+        else:  # never started, or safe to repeat
+            _step(task_id, log, sandbox, testing, call)
+
+
+def _step(task_id, log, sandbox, testing, call):
+    log.append(task_id, "tool_started", id=call["id"])
+    output = _cut(_use(sandbox, testing, call))
+    if call.get("name") != "read_file":
+        testing.checkpoint()  # before the result: a step recorded as done has its changes saved
+    log.append(task_id, "tool_result", id=call["id"], output=output)
 
 
 def _cut(output):
@@ -91,6 +164,8 @@ def _messages(events):
     for event in events:
         if event["type"] == "submitted":
             messages.append({"role": "user", "text": event["request"]})
+        elif event["type"] == "restored":
+            messages.append({"role": "user", "text": RESTORED})
         elif event["type"] == "feedback":
             messages.append({"role": "user", "text": f"Not done yet. {event['text']}"})
         elif event["type"] == "reply":

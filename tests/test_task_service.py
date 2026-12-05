@@ -24,6 +24,7 @@ class TaskServiceTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.addCleanup(TaskService.close_live)  # runs first: the live service still uses the directory
         self.tmp = Path(tmp.name)
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
@@ -97,10 +98,10 @@ class TaskServiceTest(unittest.TestCase):
     def test_provider_failure_opens_no_pull_request_and_says_why(self):
         service, task_id = self.run_task(
             call("write_file", path="a.txt", content="a"),
-            RuntimeError("provider is down"),
+            *[RuntimeError("provider is down")] * 3,
         )
         task = service.task(task_id)
-        self.assertEqual(task["status"], "failed")
+        self.assertEqual(task["status"], "paused", task)
         self.assertIn("provider is down", task["reason"])
         self.assertEqual(self.github.pull_requests, [])
 
@@ -189,7 +190,7 @@ class TaskServiceTest(unittest.TestCase):
         service, task_id = self.run_task(say("Nothing to do."))
         restarted = self.service()
         self.assertEqual(restarted.events(task_id), service.events(task_id))
-        self.assertEqual([e["type"] for e in restarted.events(task_id)], ["submitted", "sandbox_ready", "reply", "tool_started", "tool_result",
+        self.assertEqual([e["type"] for e in restarted.events(task_id)], ["submitted", "attempt", "sandbox_ready", "reply", "tool_started", "no_tests", "tool_result",
                           "reply", "verification", "finished"])
 
 

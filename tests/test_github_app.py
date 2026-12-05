@@ -31,6 +31,7 @@ class GitHubAppTest(unittest.TestCase):
         import tempfile
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.addCleanup(TaskService.close_live)
         self.tmp = Path(tmp.name)
         self.remote = self.tmp / "remotes" / "me" / "project.git"
         seed = self.tmp / "seed"

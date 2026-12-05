@@ -19,6 +19,9 @@ class EventLog:
         rows = self._execute("SELECT event FROM events WHERE task_id = ? ORDER BY seq", (task_id,))
         return [json.loads(row[0]) for row in rows]
 
+    def tasks(self):
+        return [row[0] for row in self._execute("SELECT task_id FROM events GROUP BY task_id ORDER BY MIN(seq)")]
+
     def _execute(self, sql, args=()):
         with closing(sqlite3.connect(self.path)) as db, db:
             return db.execute(sql, args).fetchall()

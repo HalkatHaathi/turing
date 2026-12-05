@@ -7,8 +7,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from .loop import NeedsPerson
+
 TIMEOUT = 300
-# shortcut: a few fixed retries for passing faults, resuming a paused Task is ticket 06
+# quick retries for passing faults; longer ones are for the Task service to resume
 RETRIES = 4
 # answers that stopped for these reasons are incomplete, however finished they read
 INCOMPLETE = ("length", "content_filter", "error")
@@ -39,6 +41,8 @@ class OpenAIProvider:
     def complete(self, messages, tools):
         try:
             return self._complete(messages, tools)
+        except NeedsPerson as error:
+            raise NeedsPerson(self._redact(str(error))) from None
         except Exception as error:  # the one way out, so that no error can carry the key
             raise RuntimeError(self._redact(str(error) if isinstance(error, RuntimeError)
                                             else f"{type(error).__name__}: {error}")) from None
@@ -73,8 +77,11 @@ class OpenAIProvider:
             except urllib.error.HTTPError as error:
                 # redact before shortening, or a key lying across the cut survives in part
                 with error:
-                    detail = self._redact(error.read().decode(errors="replace"))[:500]
-                problem = f"the Provider answered {error.code}: {detail}"
+                    answered = self._redact(error.read().decode(errors="replace"))
+                problem = f"the Provider answered {error.code}: {answered[:500]}"
+                # a bad key or an empty balance: asking again cannot help
+                if error.code in (401, 402, 403) or "insufficient_quota" in answered:
+                    raise NeedsPerson(problem) from None
                 if not (error.code in (408, 429) or error.code >= 500):
                     raise RuntimeError(problem) from None
                 retry_after = error.headers.get("Retry-After")

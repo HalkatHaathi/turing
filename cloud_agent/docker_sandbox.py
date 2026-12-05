@@ -1,5 +1,6 @@
 """The real Sandbox: a Docker container on the Host, with nothing of the Host mounted into it."""
 import hashlib
+import os
 import subprocess
 import sys
 import uuid
@@ -28,11 +29,14 @@ _FIREWALL = ("set -e; iptables -A OUTPUT -o lo -j ACCEPT; "
 IMAGE = f"cloud-agent-sandbox:{hashlib.sha256(DOCKERFILE.encode()).hexdigest()[:12]}"
 ROOT = "/workspace/repo"
 COMMAND_TIMEOUT = 120
+# the label naming the Host process a container belongs to
+OWNER = "cloud-agent.host-pid"
 FILE_TIMEOUT = 60
 # protects the Host's memory from endless output
 MAX_BYTES = 10_000_000
 CPUS = "1"
 MEMORY = "2g"
+# the backstop for containers that nothing else removes
 # shortcut: the container just exits at this age, saving work before then and idle stops are ticket 07
 MAX_SECONDS = 90 * 60
 # only what package installs need
@@ -47,10 +51,12 @@ class DockerSandbox:
     def __enter__(self):
         if _docker("image", "inspect", IMAGE).returncode:
             _check(_docker("build", "-t", IMAGE, "-", input=DOCKERFILE.encode(), timeout=900))
+        _remove_abandoned()
         self.name = f"cloud-agent-{uuid.uuid4().hex[:12]}"
         try:
             _check(_docker(
                 "run", "--detach", "--rm", "--init", "--name", self.name, "--workdir", ROOT,
+                "--label", f"{OWNER}={os.getpid()}",
                 "--cpus", CPUS, "--memory", MEMORY, "--pids-limit", "1024",
                 "--cap-drop", "ALL", *[f"--cap-add={c}" for c in CAPABILITIES],
                 "--security-opt", "no-new-privileges",
@@ -94,7 +100,7 @@ class DockerSandbox:
         self._checked(_docker(
             "exec", "--interactive", self.name, "timeout", "-s", "KILL", str(FILE_TIMEOUT),
             "bash", "-c", 'mkdir -p "$(dirname -- "$1")" && cat > "$1"', "bash", path,
-            input=content.encode()))
+            input=content.encode("utf-8", "surrogateescape")))
 
     def run(self, command, timeout=COMMAND_TIMEOUT, workdir=ROOT):
         done = _docker("exec", "--workdir", workdir, self.name, "bash", "-c", _RUN, "bash",
@@ -119,6 +125,26 @@ class DockerSandbox:
         state = _docker("inspect", "--format", "{{.State.Running}}", self.name)
         if state.stdout.strip() != b"true":
             raise SandboxLost("the Sandbox is gone: its container is no longer running")
+
+
+def _remove_abandoned():
+    """Remove Sandboxes whose Host process was killed: their interrupted commands would run on."""
+    listed = _docker("ps", "--all", "--filter", f"label={OWNER}",
+                     "--format", f'{{{{.ID}}}} {{{{.Label "{OWNER}"}}}}')
+    for line in listed.stdout.decode().splitlines():
+        container, _, pid = line.partition(" ")
+        if pid.isdigit() and not _running(int(pid)):
+            _docker("rm", "--force", container)
+
+
+def _running(pid):
+    try:
+        os.kill(pid, 0)  # signals nothing, only asks whether the process exists
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
 
 
 def _docker(*args, input=None, timeout=120):

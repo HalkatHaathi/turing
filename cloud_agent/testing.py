@@ -4,7 +4,7 @@ import re
 import shlex
 
 from . import guards
-from .git import git, patch_since
+from .git import git, patch_since, restore, snapshot
 
 TEST_TIMEOUT = 600
 TEST_SCRIPT = f"{guards.CONFIG_DIR}test.sh"
@@ -32,8 +32,6 @@ def failing_tests(output):
 
 
 class Testing:
-    # shortcut: this state lives in memory, rebuilding it from the Event log is ticket 06
-
     def __init__(self, task_id, log, sandbox, base, start):
         self.task_id, self.log, self.sandbox, self.base = task_id, log, sandbox, base
         self.start = start  # the repository's own commit, before setup
@@ -44,13 +42,38 @@ class Testing:
         self.checks = {}  # path -> command
         self.patch = ""
         self.report = ""
+        self.saved = ""  # the changes as of the last Checkpoint
+
+    def recall(self, events):
+        """Take over what an earlier attempt established, from the Event log."""
+        for event in events:
+            if event["type"] == "baseline":
+                self.command, self.from_repository = event["command"], event["from_repository"]
+                self.baseline = (event["exit_code"], set(event["failing"]))
+            elif event["type"] == "no_tests":
+                self.command = ""
+            elif event["type"] == "required":
+                self.required.add(event["test"])
+            elif event["type"] == "check_test":
+                self.checks[event["path"]] = event["command"]
+            elif event["type"] == "checkpoint":
+                self.saved = event["patch"]
+
+    def restore_changes(self):
+        if self.saved:
+            restore(self.sandbox, self.saved)
+
+    def checkpoint(self):
+        patch = snapshot(self.sandbox, self.base, self.checks)
+        if patch != self.saved:
+            self.log.append(self.task_id, "checkpoint", patch=patch)
+            self.saved = patch
 
     def use_repository_script(self):
         """A test script committed by the repository owner wins over anything the agent says."""
-        if self.sandbox.run(f"git cat-file -e {self.start}:{TEST_SCRIPT}")[0]:
+        if self.command is not None or self.sandbox.run(f"git cat-file -e {self.start}:{TEST_SCRIPT}")[0]:
             return
-        self._baseline(f"bash {TEST_SCRIPT}")
-        self.from_repository = True
+        self._baseline(f"bash {TEST_SCRIPT}", from_repository=True)
 
     def declare_tests(self, command):
         if self.from_repository:
@@ -64,14 +87,16 @@ class Testing:
             if guards.has_unit_tests(self.sandbox, self.start):
                 raise ValueError("this repository has test files: find the command that runs them")
             self.command = ""
+            self.log.append(self.task_id, "no_tests")
             return "noted: this repository has no tests"
         return self._baseline(command)
 
-    def _baseline(self, command):
+    def _baseline(self, command, from_repository=False):
         code, output = self._run_staged(command)
         self.command, self.baseline = command, (code, failing_tests(output) if code else set())
+        self.from_repository = from_repository
         self.log.append(self.task_id, "baseline", command=command, exit_code=code,
-                        failing=sorted(self.baseline[1]))
+                        failing=sorted(self.baseline[1]), from_repository=from_repository)
         return f"baseline exit code {code}\n{output}"
 
     def _run_staged(self, command):
@@ -87,6 +112,7 @@ class Testing:
             failed = ", ".join(sorted(self.baseline[1])) or "none"
             raise ValueError(f"{test} did not fail in the baseline; the names that did: {failed}")
         self.required.add(test)
+        self.log.append(self.task_id, "required", test=test)
         return f"{test} must now pass"
 
     def write_file(self, path, content):
@@ -109,6 +135,7 @@ class Testing:
                 raise ValueError(f"{path} already exists: a check test must be a new file")
         self.sandbox.write_file(path, content)
         self.checks[path] = command
+        self.log.append(self.task_id, "check_test", path=path, command=command)
         return "written"
 
     def verify(self, final_reply):

@@ -36,7 +36,8 @@ class ProviderTest(unittest.TestCase):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 test.requests.append((self.path, self.headers["Authorization"], body))
-                status, answer = test.responses.pop(0)
+                # the last answer stands for every later request, retries and resumed attempts included
+                status, answer = test.responses.pop(0) if len(test.responses) > 1 else test.responses[0]
                 if status == 0:  # drop the connection without answering
                     self.close_connection = True
                     return
@@ -87,11 +88,20 @@ class ProviderTest(unittest.TestCase):
         _, _, task = self.run_task((429, {}), (503, {}), reply("nothing to do"))
         self.assertEqual(task["status"], "no_changes", task)
 
-    def test_a_refused_key_fails_the_task_without_recording_the_key(self):
+    def test_a_refused_key_pauses_the_task_at_once_without_recording_the_key(self):
         service, task_id, task = self.run_task((401, {"error": {"message": f"bad key {KEY}"}}))
-        self.assertEqual(task["status"], "failed")
+        self.assertEqual(task["status"], "paused")
         self.assertIn("401", task["reason"])
+        self.assertEqual(len(self.requests), 1)
         self.assertNotIn(KEY, json.dumps(service.events(task_id)))
+
+    def test_an_empty_balance_pauses_the_task_at_once(self):
+        for status, answer in ((402, {"error": "Insufficient credits"}),
+                               (429, {"error": {"message": "x" * 600, "code": "insufficient_quota"}})):
+            with self.subTest(status):
+                self.requests.clear()
+                _, _, task = self.run_task((status, answer))
+                self.assertEqual((task["status"], len(self.requests)), ("paused", 1), task)
 
     def test_an_error_inside_a_successful_response_fails_the_task(self):
         _, _, task = self.run_task((200, {"error": {"message": "model overloaded"}}))
@@ -105,7 +115,7 @@ class ProviderTest(unittest.TestCase):
         cut = (200, {"choices": [{"finish_reason": "length", "message": {"content": "I will now"}}]})
         _, _, task = self.run_task(reply(declare_tests='{"command": ""}'),
                                    reply(write_file='{"path": "a.txt", "content": "a"}'), cut)
-        self.assertEqual(task["status"], "failed", task)
+        self.assertEqual(task["status"], "paused", task)
         self.assertIn("length", task["reason"])
         self.assertEqual(self.github.pull_requests, [])
 

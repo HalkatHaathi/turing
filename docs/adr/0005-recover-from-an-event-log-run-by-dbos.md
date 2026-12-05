@@ -5,3 +5,5 @@ Every event of a task is appended to a log on the host, and code changes are sav
 ## Considered Options
 
 Inngest needs a separate server that is source-available (SSPL). Trigger.dev needs a much heavier self-hosted stack and is not Python-first.
+
+DBOS keeps its own state in a SQLite file beside the Event log. It only re-runs an interrupted Task: what has been done, and how often the Task has been resumed, is read from the Event log.

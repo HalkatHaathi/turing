@@ -15,7 +15,7 @@ class ScriptedProvider:
 
     def complete(self, messages, tools):
         reply = next(self.replies)
-        if isinstance(reply, Exception):
+        if isinstance(reply, BaseException):
             raise reply
         return reply
 
@@ -44,7 +44,7 @@ class LocalSandbox:
     def write_file(self, path, content):
         target = self._inside(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(content.encode())
+        target.write_bytes(content.encode("utf-8", "surrogateescape"))
 
     def run(self, command, timeout=COMMAND_TIMEOUT):
         # a bare environment keeps keys in this process's environment away from commands
