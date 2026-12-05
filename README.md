@@ -4,11 +4,11 @@ Hand it a repository and a task, and get a pull request. Design: [docs/SPEC.md](
 
 ## Status
 
-Done: tickets 01 (core flow), 03 (Docker Sandbox) and 05 (testing rules). Ticket 02 (real model, OpenAI-compatible) is done too. There is no GitHub yet: pull requests are only recorded.
+Done: tickets 01 (core flow), 02 (real model, OpenAI-compatible), 03 (Docker Sandbox), 04 (real pull requests) and 05 (testing rules).
 
 ## Run
 
-Needs Python 3.13, git and a running Docker (for example `colima start`). No Python packages are required yet. The first run builds the Sandbox image, which downloads packages.
+Needs Python 3.13, git, openssl and a running Docker (for example `colima start`). No Python packages are required yet. The first run builds the Sandbox image, which downloads packages.
 
 ```bash
 python3.13 -m venv .venv
@@ -23,6 +23,18 @@ With a real model instead of a script, copy `.env.example` to `.env`, add your k
 ```bash
 .venv/bin/python -m cloud_agent /path/to/a/git/repo "Fix the typo in the README"
 ```
+
+## GitHub
+
+For real pull requests, register a GitHub App with the repository permissions **Contents: read and write** and **Pull requests: read and write** (no webhook), generate a private key, and install the App on the repositories it may work on. Put the App ID and the key's path (relative to `.env`) in `.env`, keep the key out of git, and name the repository as `owner/name`:
+
+```bash
+.venv/bin/python -m cloud_agent owner/name "Fix the typo in the README"
+```
+
+The Host clones and pushes with a short-lived token limited to that one repository. Neither the token nor the key enters the Sandbox. The agent pushes to its own `agent/<task>` branch and never merges. The App's write permission would allow more, so protect your default branch with a ruleset.
+
+## Models and setup
 
 The model receives your task and whatever it reads in the repository. Check your Provider's data policy before using private code, especially with free models.
 

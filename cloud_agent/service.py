@@ -1,3 +1,4 @@
+import textwrap
 import uuid
 from contextlib import suppress
 
@@ -37,7 +38,8 @@ class TaskService:
         events = self.events(task_id)
         submitted = events[0]
         patch = [e for e in events if e["type"] == "changes"][-1]["patch"]
-        url = self._open(task_id, submitted["repo"], submitted["request"],
+        commit = [e for e in events if e["type"] == "sandbox_ready"][-1]["commit"]
+        url = self._open(task_id, submitted["repo"], commit, submitted["request"],
                          f"Unfinished work.\n\n{task['reason']}", patch, draft=True)
         self.log.append(task_id, "finished", status="draft_opened", pull_request=url, draft_available=False)
         return url
@@ -63,7 +65,7 @@ class TaskService:
             self._set_up(task_id, sandbox)
             git(sandbox, "add -A")
             base = git(sandbox, "write-tree").strip()
-            self.log.append(task_id, "sandbox_ready", base=base)
+            self.log.append(task_id, "sandbox_ready", base=base, commit=start)
             testing = Testing(task_id, self.log, sandbox, base, start)
             testing.use_repository_script()
             def save_work():
@@ -88,7 +90,7 @@ class TaskService:
             if not self._save(task_id, sandbox, start, base, testing.patch):
                 raise RuntimeError("no pull request: the agent changed files that the setup script also changed: "
                                    + ", ".join(sorted(_clash(sandbox, start, base))))
-            url = self._open(task_id, repo, request, f"{final_reply}\n\n{testing.report}", testing.patch)
+            url = self._open(task_id, repo, start, request, f"{final_reply}\n\n{testing.report}", testing.patch)
             self.log.append(task_id, "finished", status="pull_request_opened", pull_request=url)
 
     def _save(self, task_id, sandbox, start, base, patch):
@@ -100,9 +102,9 @@ class TaskService:
         # a patch touching what setup changed would not apply to the repository
         return not _clash(sandbox, start, base)
 
-    def _open(self, task_id, repo, request, body, patch, draft=False):
+    def _open(self, task_id, repo, commit, request, body, patch, draft=False):
         return self.github.open_pull_request(
-            repo, branch=f"agent/{task_id}", title=request.strip().split("\n")[0][:72],
+            repo, branch=f"agent/{task_id}", commit=commit, title=textwrap.shorten(request.strip().split("\n")[0], 72, placeholder="…"),
             body=body, patch=patch, draft=draft)
 
     def _set_up(self, task_id, sandbox):

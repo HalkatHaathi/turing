@@ -4,7 +4,9 @@
 
 **Blocked by:** 02, 03
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A Task on a test repository opens a real pull request
-- [ ] No GitHub credential enters the Sandbox, including inside the uploaded .git folder
+- [x] A Task on a test repository opens a real pull request
+- [x] No GitHub credential enters the Sandbox, including inside the uploaded .git folder
+
+Verified against a private playground repository: https://github.com/HalkatHaathi/cloud-agent-playground/pull/1

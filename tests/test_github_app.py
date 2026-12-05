@@ -1,0 +1,162 @@
+"""The real GitHub adapter, driven through the Task service against stand-ins on this machine."""
+import base64
+import json
+import subprocess
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from cloud_agent.fakes import LocalSandbox, ScriptedProvider
+from cloud_agent.github import GitHubApp
+from cloud_agent.service import TaskService
+
+from .test_task_service import NO_TESTS, call, say
+
+TOKEN = "ghs_stand_in_token"
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test", *args],
+                          cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+def unpad(part):
+    return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+
+
+class GitHubAppTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.remote = self.tmp / "remotes" / "me" / "project.git"
+        seed = self.tmp / "seed"
+        seed.mkdir()
+        git(seed, "init", "-q", "-b", "trunk")
+        (seed / "greeting.txt").write_text("hello\n")
+        git(seed, "add", "-A")
+        git(seed, "commit", "-qm", "init")
+        git(self.tmp, "clone", "-q", "--bare", str(seed), str(self.remote))
+        self.seed = seed
+        self.key = self.tmp / "app.pem"
+        subprocess.run(["openssl", "genrsa", "-out", str(self.key), "2048"], check=True, capture_output=True)
+        self.requests = []
+        self.refuse_drafts = False
+        test = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def handle_any(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length)) if length else None
+                test.requests.append((self.command, self.path, self.headers["Authorization"], body))
+                routes = {
+                    "/repos/me/project/installation": (200, {"id": 42}),
+                    "/app/installations/42/access_tokens": (201, {"token": TOKEN}),
+                    "/repos/me/project": (200, {"default_branch": "trunk"}),
+                    "/repos/me/project/pulls": (201, {"html_url": "https://github.test/me/project/pull/1"}),
+                }
+                status, answer = routes.get(self.path, (404, {"message": "Not Found"}))
+                if self.path.endswith("/pulls") and body["draft"] and test.refuse_drafts:
+                    status, answer = 422, {"message": "Draft pull requests are not supported"}
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(json.dumps(answer).encode())
+
+            do_GET = do_POST = handle_any
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.github = GitHubApp("1234", self.key, api_url=f"http://127.0.0.1:{server.server_port}",
+                                git_url=f"file://{self.tmp}/remotes")
+
+    def run_task(self, *replies, repo="me/project"):
+        service = TaskService(self.tmp / "events.db", ScriptedProvider([NO_TESTS, *replies]),
+                              LocalSandbox, self.github)
+        task_id = service.submit(repo, "Greet the world")
+        return service, task_id, service.task(task_id)
+
+    CHANGE = call("write_file", path="greeting.txt", content="hello world\n")
+
+    def test_a_task_pushes_a_branch_and_opens_a_pull_request(self):
+        _, task_id, task = self.run_task(self.CHANGE, say("Greeted the world."))
+        self.assertEqual(task["status"], "pull_request_opened", task)
+        self.assertEqual(task["pull_request"], "https://github.test/me/project/pull/1")
+        branch = f"agent/{task_id}"
+        self.assertEqual(git(self.remote, "show", f"{branch}:greeting.txt"), "hello world\n")
+        self.assertEqual(git(self.remote, "show", "trunk:greeting.txt"), "hello\n")
+        method, path, authorization, body = self.requests[-1]
+        self.assertEqual((method, path, authorization), ("POST", "/repos/me/project/pulls", f"Bearer {TOKEN}"))
+        self.assertEqual((body["head"], body["base"], body["draft"]), (branch, "trunk", False))
+
+    def test_the_app_signs_in_with_its_key_and_asks_for_one_repository_only(self):
+        self.run_task(self.CHANGE, say("done"))
+        jwt = self.requests[0][2].removeprefix("Bearer ")
+        header, claims, signature = jwt.split(".")
+        self.assertEqual(json.loads(unpad(header))["alg"], "RS256")
+        claims_ = json.loads(unpad(claims))
+        self.assertEqual(claims_["iss"], "1234")
+        self.assertLessEqual(claims_["exp"] - claims_["iat"], 600)
+        public = self.tmp / "app.pub"
+        subprocess.run(["openssl", "rsa", "-in", str(self.key), "-pubout", "-out", str(public)],
+                       check=True, capture_output=True)
+        (self.tmp / "sig").write_bytes(unpad(signature))
+        subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(public), "-signature", str(self.tmp / "sig")],
+                       input=f"{header}.{claims}".encode(), check=True, capture_output=True)
+        [asked] = [r for r in self.requests if r[1].endswith("access_tokens")][:1]
+        self.assertEqual(asked[3], {"repositories": ["project"]})
+
+    def test_no_credential_reaches_the_sandbox_or_the_event_log(self):
+        look = call("run_command", command="cat .git/config; env; grep -r ghs_ . || echo clean")
+        service, task_id, _ = self.run_task(look, self.CHANGE, say("done"))
+        recorded = json.dumps(service.events(task_id))
+        self.assertIn("clean", recorded)
+        self.assertNotIn(TOKEN, recorded)
+        self.assertNotIn("extraheader", recorded.lower())
+
+    def test_the_pull_request_builds_on_the_commit_the_agent_saw(self):
+        original = git(self.remote, "rev-parse", "trunk").strip()
+        move = f"cd {self.seed} && echo other > other.txt && git add -A && " \
+               f"git -c user.name=t -c user.email=t@example.test commit -qm later && git push -q {self.remote} trunk"
+        _, task_id, task = self.run_task(call("run_command", command=move), self.CHANGE, say("done"))
+        self.assertEqual(task["status"], "pull_request_opened", task)
+        self.assertEqual(git(self.remote, "rev-parse", f"agent/{task_id}~1").strip(), original)
+
+    def test_a_repository_without_the_app_fails_clearly(self):
+        _, _, task = self.run_task(say("done"), repo="me/elsewhere")
+        self.assertEqual(task["status"], "failed")
+        self.assertIn("is the app installed", task["reason"])
+
+    def test_only_owner_and_name_are_accepted(self):
+        for repo in ("https://github.com/me/project", "me/..", "me/project/extra", "-x/project"):
+            with self.subTest(repo):
+                _, _, task = self.run_task(say("done"), repo=repo)
+                self.assertIn("owner/name", task["reason"])
+        self.assertEqual(self.requests, [])
+
+    def test_a_long_request_makes_a_title_cut_between_words(self):
+        service = TaskService(self.tmp / "events.db", ScriptedProvider([NO_TESTS, self.CHANGE, say("done")]),
+                              LocalSandbox, self.github)
+        service.submit("me/project", "Greet the whole wide world " * 5)
+        title = self.requests[-1][3]["title"]
+        self.assertLessEqual(len(title), 72)
+        self.assertRegex(title, r"(Greet|the|whole|wide|world)…$")
+
+    def test_where_drafts_are_unavailable_the_title_says_it_is_one(self):
+        self.refuse_drafts = True
+        url = self.github.open_pull_request(
+            "me/project", branch="agent/x", commit=git(self.remote, "rev-parse", "trunk").strip(),
+            title="Greet", body="b", draft=True,
+            patch="diff --git a/n b/n\nnew file mode 100644\n--- /dev/null\n+++ b/n\n@@ -0,0 +1 @@\n+n\n")
+        self.assertTrue(url.endswith("/pull/1"))
+        self.assertEqual((self.requests[-1][3]["draft"], self.requests[-1][3]["title"]), (False, "[Draft] Greet"))
+
+
+if __name__ == "__main__":
+    unittest.main()

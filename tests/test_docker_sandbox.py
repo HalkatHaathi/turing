@@ -100,7 +100,7 @@ class DockerSandboxTest(unittest.TestCase):
             # its own servers still work, and so does the internet
             sandbox.run("nohup python -m http.server 8000 >/dev/null 2>&1 &", workdir="/tmp")
             for command in ("sleep 1; curl -sSf -m 5 -o /dev/null http://localhost:8000/",
-                            "curl -sSf -m 20 -o /dev/null https://pypi.org/simple/"):
+                            "curl -sSf -m 20 -o /dev/null https://pypi.org/simple/six/"):
                 self.assertEqual(sandbox.run(command, workdir="/tmp"), (0, ""), command)
 
     def test_the_agent_cannot_remove_the_block(self):

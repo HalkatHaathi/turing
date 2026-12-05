@@ -87,7 +87,7 @@ class RecordingGitHub:
             subprocess.run(["git", "clone", "-q", "--no-hardlinks", "--", repo, tmp], check=True)
             yield tmp
 
-    def open_pull_request(self, repo, branch, title, body, patch, draft=False):
+    def open_pull_request(self, repo, branch, commit, title, body, patch, draft=False):
         url = f"fake://pull/{branch}"
         self.pull_requests.append(
             {"url": url, "repo": repo, "branch": branch, "title": title, "body": body, "patch": patch,
