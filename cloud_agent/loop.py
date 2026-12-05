@@ -62,6 +62,27 @@ TOOLS = [
 ]
 
 
+_EXPECTED = {tool["name"]: tool["input_schema"]["required"] for tool in TOOLS}
+# names models use for one another; which of a group is right is whatever the tool lists
+_SAME = ({"command", "cmd"}, {"path", "file_path", "filepath", "filename", "file"}, {"content", "contents"},
+         {"test", "test_name"})
+
+
+def _fitted(call):
+    """The call with its arguments under the names the tool expects, where there is no doubt which is meant."""
+    expected, sent = _EXPECTED.get(call["name"]), call["input"]
+    if expected is None:
+        return call
+    fitted = {}
+    for name in expected:
+        found = [name] if name in sent else [other for group in _SAME if name in group
+                                             for other in group if other in sent]
+        if len(found) != 1:
+            return call  # left as sent, so that the error can show it
+        fitted[name] = sent[found[0]]
+    return {**call, "input": fitted}
+
+
 def run(task_id, log, provider, sandbox, testing, resumed=False, check_time=lambda: None):
     """Work on the Task until the model is done and the testing rules agree; return its last message.
 
@@ -110,7 +131,9 @@ def _ask(task_id, log, provider):
         raise
     except Exception as error:
         raise Interrupted(f"{type(error).__name__}: {error}") from None
-    log.append(task_id, "reply", text=reply["text"], tool_calls=reply["tool_calls"])
+    # recorded fitted, so that the history the model reads back shows the right names
+    reply = {"text": reply["text"], "tool_calls": [_fitted(call) for call in reply["tool_calls"]]}
+    log.append(task_id, "reply", **reply)
     return reply
 
 
@@ -207,6 +230,9 @@ def _cut(output):
 def _use(sandbox, testing, call):
     try:
         name, args = call["name"], call["input"]
+        expected = _EXPECTED.get(name)
+        if expected and not set(expected) <= set(args):
+            return f"error: {name} expects the arguments {', '.join(expected)}; you sent {', '.join(args) or 'none'}"
         if name == "read_file":
             return sandbox.read_file(args["path"])
         if name == "run_command":

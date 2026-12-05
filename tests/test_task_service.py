@@ -89,6 +89,28 @@ class TaskServiceTest(unittest.TestCase):
         self.assertEqual(service.task(task_id)["status"], "no_changes")
         self.assertEqual(self.github.pull_requests, [])
 
+    def test_other_names_for_an_argument_are_turned_into_the_ones_the_tool_expects(self):
+        service, task_id = self.run_task(
+            call("write_file", file_path="a.txt", contents="a\n"),
+            call("run_command", cmd="cat a.txt", description="look"),
+            say("done"),
+        )
+        self.assertEqual(self.outputs(service, task_id), ["written", "exit code 0\na\n"])
+        sent = [c["input"] for e in service.events(task_id) if e["type"] == "reply" for c in e["tool_calls"]]
+        self.assertEqual(sent[1:], [{"path": "a.txt", "content": "a\n"}, {"command": "cat a.txt"}],
+                         "the history the model sees uses the tool's own names")
+
+    def test_arguments_that_cannot_be_matched_are_explained_and_nothing_runs(self):
+        service, task_id = self.run_task(
+            call("run_command", description="rm greeting.txt"),
+            call("write_file", file="a.txt", filename="b.txt", content="x"),
+            say("nothing to do"),
+        )
+        first, second = self.outputs(service, task_id)
+        self.assertEqual(first, "error: run_command expects the arguments command; you sent description")
+        self.assertIn("expects the arguments path, content", second)
+        self.assertEqual(service.task(task_id)["status"], "no_changes", service.task(task_id))
+
     def test_no_changes_opens_no_pull_request_and_says_why(self):
         service, task_id = self.run_task(say("Nothing to do."))
         task = service.task(task_id)
