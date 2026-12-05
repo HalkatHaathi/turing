@@ -1,6 +1,8 @@
 """git, as run inside a Sandbox."""
 import shlex
 
+from .loop import NeedsPerson
+
 TIMEOUT = 600
 
 
@@ -37,9 +39,10 @@ def snapshot(sandbox, base, ignored_too=()):
 
 def restore(sandbox, patch):
     sandbox.write_file(_SAVED, patch)
-    code, output = sandbox.run(f"git apply --binary --whitespace=nowarn {_SAVED}", timeout=TIMEOUT)
+    # into the index too, or files git ignores would drop out of every later patch
+    code, output = sandbox.run(f"git apply --index --binary --whitespace=nowarn {_SAVED}", timeout=TIMEOUT)
     if code:
-        raise RuntimeError(f"the saved changes no longer apply: {output[-2000:]}")
+        raise NeedsPerson(f"the saved changes no longer apply, perhaps because setup differs: {output[-2000:]}")
 
 
 def _diff(sandbox, base, index=None):

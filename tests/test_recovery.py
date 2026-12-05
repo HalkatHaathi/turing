@@ -100,6 +100,80 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(service.task(task_id)["status"], "pull_request_opened", service.task(task_id))
         self.assertIn("+hello world", self.github.pull_requests[0]["patch"])
 
+    def outputs_of(self, service, task_id):
+        return [e["output"] for e in service.events(task_id) if e["type"] == "tool_result"]
+
+    def test_a_checkpoint_that_cannot_be_made_is_reported_and_the_work_goes_on(self):
+        service, task_id = self.run_task(call("run_command", command="git init -q sub"),
+                                         call("run_command", command="rm -rf sub"), WRITE, say("done"))
+        self.assertEqual(service.task(task_id)["status"], "pull_request_opened", service.task(task_id))
+        self.assertIn("could not be saved", self.outputs_of(service, task_id)[1])
+
+    def test_an_ignored_file_the_agent_added_by_force_survives_a_restart(self):
+        (self.repo / ".gitignore").write_text("*.tmp\n")
+        self.commit("ignore")
+        add = call("run_command", command="echo keep > keep.tmp && git add -f keep.tmp")
+        service, task_id = self.run_task(add, DOWN, WRITE, say("done"))
+        self.assertEqual(service.task(task_id)["status"], "pull_request_opened", service.task(task_id))
+        self.assertIn("+keep", self.github.pull_requests[0]["patch"])
+
+    def test_changes_that_no_longer_apply_pause_the_task(self):
+        (self.repo / ".cloud-agent").mkdir()
+        (self.repo / ".cloud-agent" / "setup.sh").write_text("od -An -N8 -tx1 /dev/urandom > stamp.cfg\n")
+        self.commit("setup")
+        service, task_id = self.run_task(call("run_command", command="echo more >> stamp.cfg"), DOWN, say("x"))
+        task = service.task(task_id)
+        self.assertEqual(task["status"], "paused", task)
+        self.assertIn("no longer apply", task["reason"])
+
+    def test_a_clone_that_fails_once_is_retried(self):
+        real, failures = self.github.checkout, [RuntimeError("network is down")]
+
+        def checkout(repo):
+            if failures:
+                raise failures.pop()
+            return real(repo)
+
+        self.github.checkout = checkout
+        service, task_id = self.run_task(WRITE, say("done"))
+        self.assertEqual(service.task(task_id)["status"], "pull_request_opened", service.task(task_id))
+
+    def test_a_host_killed_before_a_task_could_start_runs_it_next_time(self):
+        EventLog(self.db).append("early", "submitted", repo=str(self.repo), request="Greet the world")
+        service, _ = self.restart_host(NO_TESTS, WRITE, say("done"))
+        self.assertEqual(service.task("early")["status"], "pull_request_opened", service.task("early"))
+
+    def test_calls_after_an_interrupted_one_stay_unrun_through_another_crash(self):
+        marker = self.tmp / "marker"
+        calls = [{"id": str(i), "name": "run_command", "input": {"command": f"echo {i} >> {marker}"}}
+                 for i in (1, 2)]
+        log = EventLog(self.db)
+        log.append("t", "submitted", repo=str(self.repo), request="x")
+        log.append("t", "reply", text="", tool_calls=calls)
+        log.append("t", "tool_started", id="1")
+        log.append("t", "tool_result", id="1", output="interrupted", interrupted=True)
+        service, _ = self.restart_host(say("nothing to do"))
+        self.assertFalse(marker.exists())
+        self.assertIn("not run", self.outputs_of(service, "t")[-1])
+
+    def test_a_replayed_declaration_reports_the_baseline_it_already_made(self):
+        declare = {"id": "d", "name": "declare_tests", "input": {"command": "false"}}
+        log = EventLog(self.db)
+        log.append("t", "submitted", repo=str(self.repo), request="x")
+        log.append("t", "reply", text="", tool_calls=[declare])
+        log.append("t", "tool_started", id="d")
+        log.append("t", "baseline", command="false", exit_code=1, failing=[], from_repository=False)
+        service, _ = self.restart_host(say("nothing to do"))
+        self.assertIn("baseline exit code 1", self.outputs_of(service, "t")[0])
+
+    def test_a_link_to_the_event_log_does_not_get_a_second_host(self):
+        self.restart_host()
+        link = self.tmp / "link.db"
+        link.symlink_to(self.db)
+        done = subprocess.run([sys.executable, "-m", "tests.crash_child", str(link), "", "[]"],
+                              cwd=Path(__file__).parent.parent, capture_output=True, text=True, timeout=60)
+        self.assertIn("another service", done.stderr)
+
     def run_task(self, *replies):
         service = TaskService(self.db, ScriptedProvider([NO_TESTS, *replies]), LocalSandbox, self.github)
         return service, service.submit(str(self.repo), "Greet the world")

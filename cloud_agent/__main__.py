@@ -59,6 +59,8 @@ def main():
         done.append(service.submit(args.repo, args.request))
     for task_id in done:
         for event in service.events(task_id):
+            if event["type"] == "checkpoint":  # the whole patch every time: only its size is of use here
+                event = {"type": "checkpoint", "patch_size": len(event["patch"])}
             print(json.dumps(event))
     for pull_request in github.recording.pull_requests:
         print(pull_request["patch"])

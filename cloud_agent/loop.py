@@ -18,7 +18,8 @@ When you are finished, reply without tool calls, describing what you changed and
 
 
 RESTORED = ("The work was interrupted and continues in a new Sandbox. Your file changes were restored; "
-            "anything installed or running was not.")
+            "anything installed or running was not, nor were commits or stashes made there "
+            "(committed changes are kept as changes; stashed ones are lost).")
 
 
 class Interrupted(Exception):
@@ -113,16 +114,18 @@ def _take_up(task_id, log, sandbox, testing, reply):
     events = log.read(task_id)
     since = events[max(i for i, e in enumerate(events) if e["type"] == "reply"):]
     started = {e["id"] for e in since if e["type"] == "tool_started"}
-    interrupted = False
+    interrupted = any(e.get("interrupted") for e in since)
     for call in reply["tool_calls"][_count(since, "tool_result"):]:
         if interrupted:
             log.append(task_id, "tool_result", id=call["id"],
                        output="not run: an earlier command was interrupted")
         elif call["id"] in started and call["name"] == "run_command":
             interrupted = True
-            log.append(task_id, "tool_result", id=call["id"],
+            log.append(task_id, "tool_result", id=call["id"], interrupted=True,
                        output="interrupted: this command was running when the work stopped, so it may have "
                               "run in part or in full. Check its effects before running it again.")
+        elif call["name"] == "declare_tests" and testing.command is not None and call["id"] in started:
+            log.append(task_id, "tool_result", id=call["id"], output=testing.declared())
         else:  # never started, or safe to repeat
             _step(task_id, log, sandbox, testing, call)
 
@@ -131,7 +134,12 @@ def _step(task_id, log, sandbox, testing, call):
     log.append(task_id, "tool_started", id=call["id"])
     output = _cut(_use(sandbox, testing, call))
     if call.get("name") != "read_file":
-        testing.checkpoint()  # before the result: a step recorded as done has its changes saved
+        try:
+            testing.checkpoint()  # before the result: a step recorded as done has its changes saved
+        except Interrupted:
+            raise
+        except Exception as error:  # often the agent's own doing, which it can then undo
+            output += f"\nwarning: your changes could not be saved, undo what prevents it: {error}"
     log.append(task_id, "tool_result", id=call["id"], output=output)
 
 

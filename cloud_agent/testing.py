@@ -63,7 +63,14 @@ class Testing:
         if self.saved:
             restore(self.sandbox, self.saved)
 
+    def declared(self):
+        if not self.command:
+            return "noted: this repository has no tests"
+        code, failing = self.baseline
+        return f"baseline exit code {code}, failing: {', '.join(sorted(failing)) or 'none named'}"
+
     def checkpoint(self):
+        # shortcut: every changing step stores the whole patch; store differences if the log grows too big
         patch = snapshot(self.sandbox, self.base, self.checks)
         if patch != self.saved:
             self.log.append(self.task_id, "checkpoint", patch=patch)

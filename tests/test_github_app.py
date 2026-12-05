@@ -141,7 +141,7 @@ class GitHubAppTest(unittest.TestCase):
 
     def test_a_repository_without_the_app_fails_clearly(self):
         _, _, task = self.run_task(say("done"), repo="me/elsewhere")
-        self.assertEqual(task["status"], "failed")
+        self.assertEqual(task["status"], "paused")
         self.assertIn("is the app installed", task["reason"])
 
     def test_only_owner_and_name_are_accepted(self):

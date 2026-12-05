@@ -48,7 +48,7 @@ A repository may provide `.cloud-agent/setup.sh`, which runs before the agent st
 
 Every step is logged in the Event log, and the code changes are saved after each one. If the Host is stopped or killed, the next start finishes the interrupted Tasks first, in a new Sandbox on the commit the work began from, with the changes restored. Installed packages and running processes are not kept; `.cloud-agent/setup.sh` runs again. A command that was running is not repeated: the agent is told it was interrupted.
 
-A failing Provider, a lost Sandbox or a stopped Host is retried at most twice, then the Task is **paused** with the reason. A refused key or an empty balance pauses it at once. After fixing the cause:
+A failing Provider or clone, a lost Sandbox or a stopped Host is retried at most twice (after 15 and 30 seconds), then the Task is **paused** with the reason. A refused key or an empty balance pauses it at once. After fixing the cause:
 
 ```bash
 .venv/bin/python -m cloud_agent --resume TASK_ID

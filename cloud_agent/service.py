@@ -1,6 +1,7 @@
 import fcntl
 import os
 import textwrap
+import time
 import uuid
 from contextlib import contextmanager, suppress
 
@@ -15,6 +16,8 @@ SETUP_SCRIPT = ".cloud-agent/setup.sh"
 SETUP_TIMEOUT = 600
 # how often a Task is taken up again by itself after a fault
 RESUMES = 2
+# seconds before the first of these, twice that before the second, so that a passing fault can pass
+RETRY_WAIT = 15
 # DBOS is one per process, so one service at a time is the live one
 _live = None
 
@@ -37,6 +40,7 @@ class TaskService:
 
     def submit(self, repo, request):
         """Run a Task to its end and return its id. Failures are recorded, not raised."""
+        self._activate()
         task_id = uuid.uuid4().hex[:12]
         self.log.append(task_id, "submitted", repo=repo, request=request)
         self._start(task_id, task_id)
@@ -44,20 +48,23 @@ class TaskService:
 
     def resume(self, task_id):
         """Take a paused Task up again, once a person has dealt with the reason."""
+        self._activate()
         if self.task(task_id)["status"] != "paused":
             raise ValueError(f"Task {task_id} is not paused")
         self.log.append(task_id, "continued")
-        times = sum(e["type"] == "continued" for e in self.events(task_id))
-        self._start(task_id, f"{task_id}.{times}")
+        self._start(task_id, self._workflow_id(task_id))
 
     def wait(self):
         """Wait for the Tasks that were interrupted when the Host last stopped; return their ids."""
         self._activate()
-        waited = []
-        for workflow in DBOS.list_workflows(status=["PENDING", "ENQUEUED"]):
-            DBOS.retrieve_workflow(workflow.workflow_id).get_result()
-            waited.append(workflow.workflow_id.split(".")[0])
-        return waited
+        interrupted, self._interrupted = self._interrupted, []
+        for task_id in interrupted:
+            workflow_id = self._workflow_id(task_id)
+            if DBOS.get_workflow_status(workflow_id) is None:  # stopped before DBOS heard of it
+                self._start(task_id, workflow_id)
+            else:
+                DBOS.retrieve_workflow(workflow_id).get_result()
+        return interrupted
 
     def close(self):
         global _live
@@ -77,7 +84,7 @@ class TaskService:
         if _live is self:
             return
         self.close_live()
-        path = os.path.abspath(self.log.path)
+        path = os.path.realpath(self.log.path)
         lock = open(f"{path}.lock", "w")
         try:
             # two services on one log would each run the other's Tasks as interrupted ones
@@ -86,11 +93,17 @@ class TaskService:
             lock.close()
             raise RuntimeError(f"another service is already running on {path}") from None
         self._lock, _live = lock, self
+        # noted before DBOS starts taking them up again, which may be quickly done
+        self._interrupted = [t for t in self.log.tasks() if self.task(t)["status"] == "running"]
         # a fixed version, or changing the code would strand the Tasks that were running
         DBOS(config={"name": "cloud-agent", "system_database_url": f"sqlite:///{path}.dbos",
                      "application_version": "1", "log_level": "WARNING",
                      "notification_listener_polling_interval_sec": 0.1})  # also how long closing takes
         DBOS.launch()
+
+    def _workflow_id(self, task_id):
+        times = sum(e["type"] == "continued" for e in self.events(task_id))
+        return f"{task_id}.{times}" if times else task_id
 
     def _start(self, task_id, workflow_id):
         self._activate()
@@ -115,6 +128,8 @@ class TaskService:
                 self._finish(task_id, "paused", reason=str(error))
             except loop.Interrupted as error:
                 self.log.append(task_id, "interrupted", reason=str(error))
+                if len(attempts) < RESUMES:
+                    time.sleep(RETRY_WAIT * (len(attempts) + 1))
             except Exception as error:
                 self._finish(task_id, "failed", reason=f"{type(error).__name__}: {error}")
 
@@ -157,8 +172,13 @@ class TaskService:
         repo, request = events[0]["repo"], events[0]["request"]
         earlier = [e for e in events if e["type"] == "sandbox_ready"]
         with self._sandbox() as sandbox:
-            with self.github.checkout(repo) as source:
-                sandbox.upload(source)
+            try:
+                with self.github.checkout(repo) as source:
+                    sandbox.upload(source)
+            except (ValueError, loop.Interrupted):  # a repository named wrongly stays wrong
+                raise
+            except Exception as error:
+                raise loop.Interrupted(f"{type(error).__name__}: {error}") from None
             if earlier:  # the repository may have moved on since the work began
                 git(sandbox, f"checkout -q {earlier[0]['commit']}")
             start = git(sandbox, "rev-parse HEAD").strip()
