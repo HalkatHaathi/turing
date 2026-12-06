@@ -52,13 +52,13 @@ class TaskService:
         self.max_running = max_running
         self._activate()
 
-    def submit(self, repo, request, wait=True):
+    def submit(self, repo, request, wait=True, creator=None):
         """Queue a Task and return its id once it has ended, or at once with wait=False.
 
         Failures are recorded, not raised."""
         self._activate()
         task_id = uuid.uuid4().hex[:12]
-        self.log.append(task_id, "submitted", repo=repo, request=request)
+        self.log.append(task_id, "submitted", repo=repo, request=request, creator=creator)
         self._start(task_id, task_id, wait)
         return task_id
 
@@ -188,6 +188,7 @@ class TaskService:
         if not events:
             raise KeyError(f"no Task {task_id}")
         fresh = {"status": "running", "reason": None, "pull_request": None, "draft_available": False}
+        submitted = events[0]
         task, started = dict(fresh), False
         for event in events:
             if event["type"] in _NEW_WORK:  # the pull request outlives the work that opened it
@@ -198,7 +199,12 @@ class TaskService:
                 task.update({k: v for k, v in event.items() if k != "type"})
         if task["status"] == "running" and not started:
             task["status"] = "queued"
-        return task
+        return {**task, "id": task_id, "repo": submitted["repo"], "request": submitted["request"],
+                "creator": submitted.get("creator")}
+
+    def tasks(self):
+        """Every Task, oldest first."""
+        return [self.task(task_id) for task_id in self.log.tasks()]
 
     def _work(self, task_id):
         """One attempt in a new Sandbox, carrying on from what the Event log says was done before."""

@@ -2,6 +2,7 @@
 git repository the pull request is only recorded. Tasks interrupted earlier are finished first."""
 import argparse
 import json
+import threading
 import os
 
 from .docker_sandbox import DockerSandbox
@@ -25,6 +26,9 @@ def main():
     parser.add_argument("--sandbox", choices=["docker", "local"], default="docker")
     parser.add_argument("--tasks-at-once", type=int, default=3, metavar="N",
                         help="how many Tasks work at once; the others queue (default 3)")
+    parser.add_argument("--web", type=int, metavar="PORT",
+                        help="serve the web app on this machine only; put it on your tailnet with "
+                             "`tailscale serve` (which supplies who is asking)")
     parser.add_argument("--db", default="events.db", help="Event log file")
     parser.add_argument("--env-file", default=".env", help="where the Provider settings are")
     args = parser.parse_args()
@@ -55,6 +59,16 @@ def main():
         if args.repo:
             github.of(args.repo)
         service = TaskService(args.db, provider, new_sandbox, github, max_running=args.tasks_at_once)
+        if args.web:
+            from . import web
+            threading.Thread(target=service.wait, daemon=True).start()  # Tasks the last Host left unfinished
+            server = web.make_server(service, "127.0.0.1", args.web)
+            print(f"Serving on http://127.0.0.1:{args.web} (Ctrl-C to stop)", flush=True)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            return 0
         done = service.wait()
         if args.resume:
             service.resume(args.resume)

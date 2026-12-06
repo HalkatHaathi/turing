@@ -4,8 +4,8 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Identity comes from Tailscale with no app password
-- [ ] Tasks can be submitted and their step stream watched
-- [ ] Only a Task's creator can control it
+- [x] Identity comes from Tailscale with no app password
+- [x] Tasks can be submitted and their step stream watched
+- [x] Only a Task's creator can control it

@@ -1,0 +1,116 @@
+"""The web app: identity from Tailscale, submitting Tasks and watching their steps."""
+import http.client
+import json
+import threading
+import time
+import unittest
+
+from cloud_agent.fakes import LocalSandbox, ScriptedProvider
+from cloud_agent.service import TaskService
+from cloud_agent.web import make_server
+
+from . import test_task_service as base
+
+WRITE = base.call("write_file", path="greeting.txt", content="hello world\n")
+
+
+class WebTest(unittest.TestCase):
+    setUp = base.TaskServiceTest.setUp
+
+    def start(self, *replies, repo_ok=lambda repo: True):
+        service = TaskService(self.tmp / "events.db", ScriptedProvider([base.NO_TESTS, *replies]),
+                              LocalSandbox, self.github)
+        self.server = make_server(service, "127.0.0.1", 0, repo_ok=repo_ok)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.addCleanup(lambda: time.sleep(0.3))  # the Task has ended before the service closes
+        return service
+
+    def ask(self, method, path, body=None, user="alice@example.test", **headers):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=30)
+        sent = {"Tailscale-User-Login": user, **headers} if user else dict(headers)
+        if body is not None:
+            sent.setdefault("Content-Type", "application/json")
+        connection.request(method, path, json.dumps(body) if body is not None else None, sent)
+        response = connection.getresponse()
+        data = response.read()
+        connection.close()
+        return response.status, (json.loads(data) if response.getheader("Content-Type", "").startswith(
+            "application/json") else data.decode()), response
+
+    def submit(self, user="alice@example.test"):
+        status, answer, _ = self.ask("POST", "/api/tasks", {"repo": str(self.repo), "request": "Greet"}, user)
+        self.assertEqual(status, 201, answer)
+        return answer["id"]
+
+    def until(self, task_id, *statuses):
+        deadline = time.monotonic() + 30
+        while True:
+            status, task, _ = self.ask("GET", f"/api/tasks/{task_id}")
+            if task["status"] in statuses:
+                return task
+            self.assertLess(time.monotonic(), deadline, task)
+            time.sleep(0.1)
+
+    def test_nobody_gets_in_without_an_identity_from_tailscale(self):
+        self.start()
+        for method, path in (("GET", "/"), ("GET", "/api/tasks"), ("POST", "/api/tasks")):
+            self.assertEqual(self.ask(method, path, {} if method == "POST" else None, user=None)[0], 401, path)
+
+    def test_a_submitted_task_is_run_and_its_steps_can_be_watched(self):
+        self.start(WRITE, base.say("Changed the greeting."))
+        task_id = self.submit()
+        task = self.until(task_id, "pull_request_opened")
+        self.assertEqual(task["creator"], "alice@example.test")
+        _, events, _ = self.ask("GET", f"/api/tasks/{task_id}/events?after=0")
+        self.assertEqual(events[0]["type"], "submitted")
+        self.assertIn("reply", [e["type"] for e in events])
+        _, later, _ = self.ask("GET", f"/api/tasks/{task_id}/events?after={len(events) - 1}")
+        self.assertEqual([e["type"] for e in later], ["finished"])
+        self.assertFalse(any("patch" in e for e in events))  # whole patches are not streamed
+        _, listed, _ = self.ask("GET", "/api/tasks")
+        self.assertEqual([t["id"] for t in listed], [task_id])
+
+    def test_a_teammate_can_watch_but_only_the_creator_can_control(self):
+        self.start(WRITE, base.say("Done."), base.say("More."))
+        task_id = self.submit()
+        self.until(task_id, "pull_request_opened")
+        bob = "bob@example.test"
+        self.assertEqual(self.ask("GET", f"/api/tasks/{task_id}", user=bob)[0], 200)
+        for action, body in (("follow-up", {"message": "more"}), ("resume", {})):
+            self.assertEqual(self.ask("POST", f"/api/tasks/{task_id}/{action}", body, user=bob)[0], 403)
+        self.assertEqual(self.ask("POST", f"/api/tasks/{task_id}/follow-up", {"message": "more"})[0], 202)
+        self.until(task_id, "no_changes")
+
+    def test_unknown_tasks_and_bad_requests_are_refused(self):
+        self.start()
+        self.assertEqual(self.ask("GET", "/api/tasks/nope")[0], 404)
+        self.assertEqual(self.ask("POST", "/api/tasks", {"repo": "x"})[0], 400)
+        self.assertEqual(self.ask("POST", "/api/tasks", {"repo": "", "request": "x"})[0], 400)
+        self.assertEqual(self.ask("POST", "/api/tasks", "not an object")[0], 400)
+
+    def test_only_github_repositories_are_accepted_by_default(self):
+        self.start(repo_ok=__import__("cloud_agent.web", fromlist=["x"]).is_github_repo)
+        for repo in (str(self.repo), "../etc/passwd", "/etc", "a/b/c", "file:///etc"):
+            status, _, _ = self.ask("POST", "/api/tasks", {"repo": repo, "request": "x"})
+            self.assertEqual(status, 400, repo)
+
+    def test_other_sites_cannot_make_a_browser_submit_for_the_person(self):
+        self.start()
+        sent = {"repo": str(self.repo), "request": "Greet"}
+        self.assertEqual(self.ask("POST", "/api/tasks", sent, Origin="https://evil.example")[0], 403)
+        self.assertEqual(self.ask("POST", "/api/tasks", sent, **{"Content-Type": "text/plain"})[0], 415)
+
+    def test_the_page_comes_with_protective_headers(self):
+        self.start()
+        status, page, response = self.ask("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn("default-src 'self'", response.getheader("Content-Security-Policy"))
+        self.assertEqual(response.getheader("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(self.ask("GET", "/app.js")[0], 200)
+        self.assertEqual(self.ask("GET", "/tasks/abc")[0], 200)  # the same page shows one Task
+
+
+if __name__ == "__main__":
+    unittest.main()
