@@ -107,7 +107,8 @@ class OpenAIProvider:
         if "error" in done:
             raise done["error"]
         if "answer" not in done:
-            raise TimeoutError(f"no complete answer within {TIMEOUT * 2} seconds")
+            # not an OSError, so that it is not retried: another try would run beside this one, still reading
+            raise RuntimeError(f"the Provider gave no complete answer within {TIMEOUT * 2} seconds")
         return done["answer"]
 
     def headers(self):
@@ -131,7 +132,7 @@ class AnthropicProvider(OpenAIProvider):
         system, turns = "", []
         for message in messages:
             if message["role"] == "system":
-                system = message["text"]
+                system += message["text"] + "\n"
                 continue
             if message["role"] == "assistant":
                 blocks = [{"type": "text", "text": message["text"]}] if message["text"].strip() else []
@@ -150,13 +151,13 @@ class AnthropicProvider(OpenAIProvider):
                     if block["type"] == "tool_result" else content.append(block)
             else:
                 turns.append({"role": "user", "content": [block]})
-        body = {"model": self.model, "max_tokens": 16000, "system": system, "messages": turns}
+        body = {"model": self.model, "max_tokens": 8192, "system": system, "messages": turns}
         if tools:
             body["tools"] = [{"name": t["name"], "description": t["description"],
                               "input_schema": t["input_schema"]} for t in tools]
         answer = self._post(body)
         try:
-            if answer["stop_reason"] in ("max_tokens", "refusal"):
+            if answer["stop_reason"] not in ("end_turn", "tool_use", "stop_sequence"):
                 raise RuntimeError(f"the Provider's answer is incomplete: {answer['stop_reason']}")
             blocks = answer["content"]
             return {"text": "".join(b["text"] for b in blocks if b["type"] == "text"),
