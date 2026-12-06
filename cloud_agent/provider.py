@@ -2,6 +2,7 @@
 import http.client
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -67,12 +68,11 @@ class OpenAIProvider:
 
     def _post(self, body):
         request = urllib.request.Request(self.url, json.dumps(body).encode(), {
-            "Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"})
+            **self.headers(), "Content-Type": "application/json"})
         for attempt in range(RETRIES):
             retry_after = None
             try:
-                with self.opener.open(request, timeout=TIMEOUT) as response:
-                    return json.load(response)
+                return self._once(request)
             except urllib.error.HTTPError as error:
                 # redact before shortening, or a key lying across the cut survives in part
                 with error:
@@ -90,8 +90,81 @@ class OpenAIProvider:
                 self.sleep(_wait(retry_after, attempt))
         raise RuntimeError(problem)
 
+    def _once(self, request):
+        # TIMEOUT restarts on every byte, so a server trickling bytes could hold a call forever;
+        # shortcut: the abandoned call's thread lingers until its socket gives up
+        done = {}
+
+        def call():
+            try:
+                with self.opener.open(request, timeout=TIMEOUT) as response:
+                    done["answer"] = json.load(response)
+            except BaseException as error:
+                done["error"] = error
+        thread = threading.Thread(target=call, daemon=True)
+        thread.start()
+        thread.join(TIMEOUT * 2)
+        if "error" in done:
+            raise done["error"]
+        if "answer" not in done:
+            raise TimeoutError(f"no complete answer within {TIMEOUT * 2} seconds")
+        return done["answer"]
+
+    def headers(self):
+        return {"Authorization": f"Bearer {self.api_key}"}
+
     def _redact(self, text):
         return text.replace(self.api_key, "[key]") if self.api_key else text
+
+
+class AnthropicProvider(OpenAIProvider):
+    """The same Provider speaking the Anthropic Messages format (the base URL is the server's root)."""
+
+    def __init__(self, api_key, model, base_url, sleep=time.sleep):
+        super().__init__(api_key, model, base_url, sleep)
+        self.url = base_url.rstrip("/") + "/v1/messages"
+
+    def headers(self):
+        return {"x-api-key": self.api_key, "anthropic-version": "2023-06-01"}
+
+    def _complete(self, messages, tools):
+        system, turns = "", []
+        for message in messages:
+            if message["role"] == "system":
+                system = message["text"]
+                continue
+            if message["role"] == "assistant":
+                blocks = [{"type": "text", "text": message["text"]}] if message["text"].strip() else []
+                blocks += [{"type": "tool_use", "id": c["id"], "name": c["name"], "input": c["input"]}
+                           for c in message.get("tool_calls") or []]
+                turns.append({"role": "assistant", "content": blocks or [{"type": "text", "text": "(nothing)"}]})
+                continue
+            if message["role"] == "tool":
+                block = {"type": "tool_result", "tool_use_id": message["id"],
+                         "content": message["output"] or "(no output)"}
+            else:
+                block = {"type": "text", "text": message["text"] or "(nothing)"}
+            if turns and turns[-1]["role"] == "user":  # results and the next words travel in one turn
+                content = turns[-1]["content"]
+                content.insert(sum(b["type"] == "tool_result" for b in content), block) \
+                    if block["type"] == "tool_result" else content.append(block)
+            else:
+                turns.append({"role": "user", "content": [block]})
+        body = {"model": self.model, "max_tokens": 16000, "system": system, "messages": turns}
+        if tools:
+            body["tools"] = [{"name": t["name"], "description": t["description"],
+                              "input_schema": t["input_schema"]} for t in tools]
+        answer = self._post(body)
+        try:
+            if answer["stop_reason"] in ("max_tokens", "refusal"):
+                raise RuntimeError(f"the Provider's answer is incomplete: {answer['stop_reason']}")
+            blocks = answer["content"]
+            return {"text": "".join(b["text"] for b in blocks if b["type"] == "text"),
+                    "tool_calls": [{"id": b["id"], "name": b["name"], "input": b["input"]}
+                                   for b in blocks if b["type"] == "tool_use"]}
+        except (AttributeError, KeyError, TypeError):
+            shown = self._redact(json.dumps(answer))[:500]
+            raise RuntimeError(f"the Provider's answer could not be read: {shown}") from None
 
 
 def _wait(retry_after, attempt):

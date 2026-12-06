@@ -1,4 +1,5 @@
 """Tasks survive a killed Host, a lost Sandbox and a failing Provider."""
+import _thread
 import json
 import os
 import subprocess
@@ -16,6 +17,12 @@ from .test_task_service import NO_TESTS, call, say
 
 WRITE = call("write_file", path="greeting.txt", content="hello world\n")
 DOWN = RuntimeError("provider is down")
+
+
+def ctrl_c():
+    # as at a terminal: the person's interrupt reaches the main thread, which waits for the Task
+    _thread.interrupt_main()
+    return KeyboardInterrupt()
 
 
 class Seeing(ScriptedProvider):
@@ -90,7 +97,7 @@ class RecoveryTest(unittest.TestCase):
 
     def test_a_task_stopped_with_ctrl_c_is_resumed_by_the_next_start(self):
         with self.assertRaises(KeyboardInterrupt):
-            self.run_task(WRITE, KeyboardInterrupt())
+            self.run_task(WRITE, ctrl_c)
         task_id = self.only_task()
         service, _ = self.restart_host(say("done"))
         self.assertEqual(service.task(task_id)["status"], "pull_request_opened", service.task(task_id))

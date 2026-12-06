@@ -7,7 +7,7 @@ import os
 from .docker_sandbox import DockerSandbox
 from .fakes import LocalSandbox, RecordingGitHub, ScriptedProvider
 from .github import GitHubApp
-from .provider import OpenAIProvider, read_env
+from .provider import AnthropicProvider, OpenAIProvider, read_env
 from .service import TaskService
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
@@ -23,6 +23,8 @@ def main():
     parser.add_argument("--script", help="JSON list of replies to use instead of a real model. With the "
                                          "local Sandbox its commands run on THIS machine: read it first.")
     parser.add_argument("--sandbox", choices=["docker", "local"], default="docker")
+    parser.add_argument("--tasks-at-once", type=int, default=3, metavar="N",
+                        help="how many Tasks work at once; the others queue (default 3)")
     parser.add_argument("--db", default="events.db", help="Event log file")
     parser.add_argument("--env-file", default=".env", help="where the Provider settings are")
     args = parser.parse_args()
@@ -38,8 +40,10 @@ def main():
         if missing:
             parser.error(f"set {' and '.join(missing)} in {args.env_file} (see .env.example)")
         try:
-            provider = OpenAIProvider(settings["CLOUD_AGENT_API_KEY"], settings["CLOUD_AGENT_MODEL"],
-                                      settings.get("CLOUD_AGENT_BASE_URL") or DEFAULT_BASE_URL)
+            anthropic = settings.get("CLOUD_AGENT_PROVIDER") == "anthropic"
+            provider = (AnthropicProvider if anthropic else OpenAIProvider)(
+                settings["CLOUD_AGENT_API_KEY"], settings["CLOUD_AGENT_MODEL"],
+                settings.get("CLOUD_AGENT_BASE_URL") or ("https://api.anthropic.com" if anthropic else DEFAULT_BASE_URL))
         except ValueError as error:
             parser.error(str(error))
 
@@ -50,7 +54,7 @@ def main():
     try:
         if args.repo:
             github.of(args.repo)
-        service = TaskService(args.db, provider, new_sandbox, github)
+        service = TaskService(args.db, provider, new_sandbox, github, max_running=args.tasks_at_once)
         done = service.wait()
         if args.resume:
             service.resume(args.resume)

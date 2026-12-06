@@ -4,7 +4,7 @@
 
 **Blocked by:** 03, 06
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] 3 Tasks run at once and others queue
-- [ ] The number is editable
+- [x] 3 Tasks run at once and others queue
+- [x] The number is editable

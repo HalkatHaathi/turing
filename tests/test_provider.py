@@ -10,7 +10,7 @@ from unittest import mock
 
 from cloud_agent.__main__ import main
 from cloud_agent.fakes import LocalSandbox
-from cloud_agent.provider import OpenAIProvider, _wait, read_env
+from cloud_agent.provider import AnthropicProvider, OpenAIProvider, _wait, read_env
 from cloud_agent.service import TaskService
 
 from . import test_task_service as base
@@ -35,7 +35,7 @@ class ProviderTest(unittest.TestCase):
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                test.requests.append((self.path, self.headers["Authorization"], body))
+                test.requests.append((self.path, self.headers["Authorization"] or self.headers["x-api-key"], body))
                 # the last answer stands for every later request, retries and resumed attempts included
                 status, answer = test.responses.pop(0) if len(test.responses) > 1 else test.responses[0]
                 if status == 0:  # drop the connection without answering
@@ -137,6 +137,64 @@ class ProviderTest(unittest.TestCase):
     def test_network_faults_are_retried(self):
         _, _, task = self.run_task((0, None), (529, {}), (408, {}), reply("nothing to do"))
         self.assertEqual(task["status"], "no_changes", task)
+
+    def test_a_server_that_keeps_sending_bytes_cannot_hold_a_call_forever(self):
+        import socket
+        import time
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        self.addCleanup(listener.close)
+
+        def trickle():
+            while True:
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    return
+                with conn:
+                    conn.recv(65536)
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
+                    while True:
+                        try:
+                            conn.sendall(b" ")
+                        except OSError:
+                            break
+                        time.sleep(0.05)
+        threading.Thread(target=trickle, daemon=True).start()
+        provider = OpenAIProvider(KEY, "some/model:free", f"http://127.0.0.1:{listener.getsockname()[1]}/v1",
+                                  sleep=lambda seconds: None)
+        with mock.patch("cloud_agent.provider.TIMEOUT", 0.3), mock.patch("cloud_agent.provider.RETRIES", 1):
+            started = time.monotonic()
+            with self.assertRaises(RuntimeError):
+                provider.complete([{"role": "user", "content": "hi"}], [])
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_a_task_runs_against_an_anthropic_server(self):
+        answers = [(200, {"stop_reason": "tool_use", "content": [
+                       {"type": "text", "text": "Checking."},
+                       {"type": "tool_use", "id": "t1", "name": "declare_tests", "input": {"command": ""}}]}),
+                   (200, {"stop_reason": "end_turn", "content": [{"type": "text", "text": "nothing to do"}]})]
+        self.responses = answers
+        provider = AnthropicProvider(KEY, "claude-x", self.url.removesuffix("/v1"), sleep=lambda seconds: None)
+        service = TaskService(self.tmp / "events.db", provider, LocalSandbox, self.github)
+        task = service.task(service.submit(str(self.repo), "Greet the world"))
+        self.assertEqual(task["status"], "no_changes", task)
+        (path, key, first), (_, _, second) = self.requests
+        self.assertEqual((path, key), ("/v1/messages", KEY))
+        self.assertEqual(first["model"], "claude-x")
+        self.assertIn("system", first)
+        self.assertEqual([m["role"] for m in first["messages"]], ["user"])
+        self.assertEqual(first["tools"][0]["input_schema"]["type"], "object")
+        self.assertEqual([m["role"] for m in second["messages"]], ["user", "assistant", "user"])
+        self.assertEqual(second["messages"][1]["content"][1]["type"], "tool_use")
+        self.assertEqual(second["messages"][2]["content"][0]["tool_use_id"], "t1")
+
+    def test_an_anthropic_answer_cut_off_is_not_taken_as_done(self):
+        self.responses = [(200, {"stop_reason": "max_tokens", "content": [{"type": "text", "text": "I will"}]})]
+        provider = AnthropicProvider(KEY, "claude-x", self.url.removesuffix("/v1"), sleep=lambda seconds: None)
+        with self.assertRaises(RuntimeError):
+            provider.complete([{"role": "system", "text": "s"}, {"role": "user", "text": "hi"}], [])
 
     def test_unusual_answers(self):
         _, _, task = self.run_task(

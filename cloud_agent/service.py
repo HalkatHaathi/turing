@@ -23,6 +23,9 @@ HAND_OFF_AFTER = 80 * 60
 TIME_UP = "the Sandbox reached its time limit; Continue to carry on in a new one"
 # what begins a new stretch of work, with its own resumes
 _NEW_WORK = ("continued", "followup")
+# how many Tasks work at once; the others queue (a Sandbox is heavy for the Host)
+MAX_RUNNING = 3
+_ACTIVE = ("queued", "running")
 # DBOS is one per process, so one service at a time is the live one
 _live = None
 
@@ -38,40 +41,45 @@ def _task_workflow(task_id):
 class TaskService:
     """The one public way to submit Tasks and see what happened to them."""
 
-    def __init__(self, db_path, provider, new_sandbox, github, clock=time.monotonic):
+    def __init__(self, db_path, provider, new_sandbox, github, clock=time.monotonic, max_running=MAX_RUNNING):
         self.log = EventLog(db_path)
         self.provider = provider
         self.new_sandbox = new_sandbox
         self.github = github
         self.clock = clock
+        if max_running < 1:
+            raise ValueError("at least one Task must be allowed to run")
+        self.max_running = max_running
         self._activate()
 
-    def submit(self, repo, request):
-        """Run a Task to its end and return its id. Failures are recorded, not raised."""
+    def submit(self, repo, request, wait=True):
+        """Queue a Task and return its id once it has ended, or at once with wait=False.
+
+        Failures are recorded, not raised."""
         self._activate()
         task_id = uuid.uuid4().hex[:12]
         self.log.append(task_id, "submitted", repo=repo, request=request)
-        self._start(task_id, task_id)
+        self._start(task_id, task_id, wait)
         return task_id
 
-    def follow_up(self, task_id, message):
+    def follow_up(self, task_id, message, wait=True):
         """Ask for more work on a Task's pull request; it arrives there as further commits."""
         self._activate()
         task = self.task(task_id)
-        if task["status"] in ("running", "paused") or not task["pull_request"]:
+        if task["status"] in (*_ACTIVE, "paused") or not task["pull_request"]:
             raise ValueError(f"Task {task_id} has no pull request to follow up, or is not at rest")
         if not message.strip():
             raise ValueError("say what the follow-up should do")
         self.log.append(task_id, "followup", text=message)
-        self._start(task_id, self._workflow_id(task_id))
+        self._start(task_id, self._workflow_id(task_id), wait)
 
-    def resume(self, task_id):
+    def resume(self, task_id, wait=True):
         """Continue a paused Task in a new Sandbox, once a person has dealt with the reason."""
         self._activate()
         if self.task(task_id)["status"] != "paused":
             raise ValueError(f"Task {task_id} is not paused")
         self.log.append(task_id, "continued")
-        self._start(task_id, self._workflow_id(task_id))
+        self._start(task_id, self._workflow_id(task_id), wait)
 
     def wait(self):
         """Wait for the Tasks that were interrupted when the Host last stopped; return their ids."""
@@ -80,9 +88,9 @@ class TaskService:
         for task_id in interrupted:
             workflow_id = self._workflow_id(task_id)
             if DBOS.get_workflow_status(workflow_id) is None:  # stopped before DBOS heard of it
-                self._start(task_id, workflow_id)
-            else:
-                DBOS.retrieve_workflow(workflow_id).get_result()
+                self._start(task_id, workflow_id, wait=False)
+        for task_id in interrupted:
+            DBOS.retrieve_workflow(self._workflow_id(task_id)).get_result()
         return interrupted
 
     def close(self):
@@ -113,25 +121,28 @@ class TaskService:
             raise RuntimeError(f"another service is already running on {path}") from None
         self._lock, _live = lock, self
         # noted before DBOS starts taking them up again, which may be quickly done
-        self._interrupted = [t for t in self.log.tasks() if self.task(t)["status"] == "running"]
+        self._interrupted = [t for t in self.log.tasks() if self.task(t)["status"] in _ACTIVE]
         # a fixed version, or changing the code would strand the Tasks that were running
         DBOS(config={"name": "cloud-agent", "system_database_url": f"sqlite:///{path}.dbos",
                      "application_version": "1", "log_level": "WARNING",
                      "notification_listener_polling_interval_sec": 0.1})  # also how long closing takes
         DBOS.launch()
+        self._queue = DBOS.register_queue("tasks", worker_concurrency=self.max_running, polling_interval_sec=0.1)
 
     def _workflow_id(self, task_id):
         times = sum(e["type"] in _NEW_WORK for e in self.events(task_id))
         return f"{task_id}.{times}" if times else task_id
 
-    def _start(self, task_id, workflow_id):
+    def _start(self, task_id, workflow_id, wait=True):
         self._activate()
         with SetWorkflowID(workflow_id):
-            _task_workflow(task_id)
+            handle = self._queue.enqueue(_task_workflow, task_id)
+        if wait:
+            handle.get_result()
 
     def _drive(self, task_id):
         """Attempt the Task until it ends, or has been resumed as often as it may be."""
-        while self.task(task_id)["status"] == "running":
+        while self.task(task_id)["status"] in _ACTIVE:
             events = self.events(task_id)
             since = events[max((i for i, e in enumerate(events) if e["type"] in _NEW_WORK), default=0):]
             attempts = [i for i, e in enumerate(since) if e["type"] == "attempt"]
@@ -177,12 +188,16 @@ class TaskService:
         if not events:
             raise KeyError(f"no Task {task_id}")
         fresh = {"status": "running", "reason": None, "pull_request": None, "draft_available": False}
-        task = dict(fresh)
+        task, started = dict(fresh), False
         for event in events:
             if event["type"] in _NEW_WORK:  # the pull request outlives the work that opened it
-                task = {**fresh, "pull_request": task["pull_request"]}
+                task, started = {**fresh, "pull_request": task["pull_request"]}, False
+            elif event["type"] == "attempt":
+                started = True
             elif event["type"] == "finished":
                 task.update({k: v for k, v in event.items() if k != "type"})
+        if task["status"] == "running" and not started:
+            task["status"] = "queued"
         return task
 
     def _work(self, task_id):

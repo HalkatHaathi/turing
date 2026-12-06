@@ -17,6 +17,8 @@ class ScriptedProvider:
 
     def complete(self, messages, tools):
         reply = next(self.replies)
+        if callable(reply):  # a fault staged by the test
+            reply = reply()
         if isinstance(reply, BaseException):
             raise reply
         return reply

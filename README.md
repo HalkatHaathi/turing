@@ -4,7 +4,7 @@ Hand it a repository and a task, and get a pull request. Design: [docs/SPEC.md](
 
 ## Status
 
-Done: tickets 01 (core flow), 02 (real model, OpenAI-compatible), 03 (Docker Sandbox), 04 (real pull requests), 05 (testing rules), 06 (surviving crashes) and 07 (time limits and follow-ups).
+Done: tickets 01 (core flow), 02 (real model, OpenAI-compatible), 03 (Docker Sandbox), 04 (real pull requests), 05 (testing rules), 06 (surviving crashes) and 07 (time limits and follow-ups) and 08 (queue).
 
 ## Run
 
@@ -42,6 +42,8 @@ The Host clones and pushes with a short-lived token limited to that one reposito
 
 The model receives your task and whatever it reads in the repository. Check your Provider's data policy before using private code, especially with free models.
 
+Anthropic models work too (also through a gateway): set `CLOUD_AGENT_PROVIDER=anthropic` and make the base URL the server's root (`/v1/messages` is added). Keep such settings in a separate file ending in `.env` (git ignores it) and pass `--env-file`.
+
 A repository may provide `.cloud-agent/setup.sh`, which runs before the agent starts.
 
 ## When something goes wrong
@@ -55,6 +57,10 @@ A failing Provider or clone, a lost Sandbox or a stopped Host is retried at most
 ```
 
 Running the command with no arguments only finishes interrupted Tasks. One process at a time may use an Event log. Beside `events.db`, DBOS keeps `events.db.dbos`.
+
+## Queue
+
+Up to 3 Tasks work at once; the rest wait with the status `queued` and start as others end. Change the number with `--tasks-at-once N` (each Sandbox is heavy: 3 suits an 8 GB Mac with room to spare). `TaskService.submit(..., wait=False)` returns at once; the default waits for the Task to end.
 
 ## Time limits and follow-ups
 
