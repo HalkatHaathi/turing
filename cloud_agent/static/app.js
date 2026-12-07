@@ -45,6 +45,7 @@ async function home() {
   const list = el("div");
   const send = el("button", {textContent: "Start"});
   const box = el("div");
+  const risky = el("div");
   let picker = el("select");
   const reload = async () => { const mine = await settings(box, reload); picker = choose(mine); form.replaceChildren(repo, request, picker, send, error); };
   const form = el("div");
@@ -54,7 +55,16 @@ async function home() {
       location.href = "/tasks/" + id;
     } catch (e) { error.textContent = e.message; }
   };
-  app.replaceChildren(form, el("h2", {}, "Tasks"), list, box);
+  const patterns = el("textarea", {rows: 8});
+  const saved = el("p", {className: "meta"});
+  patterns.value = (await call("GET", "/api/risky")).join("\n");
+  risky.replaceChildren(el("h2", {}, "Risky commands"),
+    el("p", {className: "meta"}, "One pattern (regular expression) per line. A matching command waits for your approval; deleting files the agent created itself never does. This catches mistakes: it is not a security boundary."),
+    patterns, el("button", {textContent: "Save list", onclick: async () => {
+      try { await call("POST", "/api/risky", {patterns: patterns.value.split("\n").filter((l) => l.trim())}); saved.textContent = "Saved"; }
+      catch (e) { saved.textContent = e.message; }
+    }}), saved);
+  app.replaceChildren(form, el("h2", {}, "Tasks"), list, box, risky);
   await reload();
   const refresh = async () => {
     const tasks = (await call("GET", "/api/tasks")).reverse();
@@ -70,7 +80,8 @@ async function one(id) {
   const head = el("div");
   const stream = el("div");
   const controls = el("div");
-  app.replaceChildren(head, controls, stream);
+  const approval = el("div");
+  app.replaceChildren(head, approval, controls, stream);
   let seen = 0, shownStatus = null;
   const poll = async () => {
     const task = await call("GET", "/api/tasks/" + id);
@@ -78,6 +89,13 @@ async function one(id) {
       el("p", {}, el("span", {className: "status"}, task.status), task.reason ? " — " + task.reason : "",
         task.pull_request ? [" — ", el("a", {href: task.pull_request}, task.pull_request)] : ""));
     const group = task.status === "queued" ? "running" : task.status; // typing survives the start
+    approval.replaceChildren();
+    if (task.pending_approval) {
+      approval.append(el("p", {}, el("strong", {}, "Waiting for your approval: "), el("code", {}, task.pending_approval.command)),
+        el("p", {className: "meta"}, task.pending_approval.reason),
+        el("button", {textContent: "Approve", onclick: () => act("approve", {allow: true})}),
+        el("button", {textContent: "Reject", onclick: () => act("approve", {allow: false})}));
+    }
     if (shownStatus !== group) {
       shownStatus = group;
       controls.replaceChildren();

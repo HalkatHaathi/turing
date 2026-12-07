@@ -42,10 +42,11 @@ class TaskService:
     """The one public way to submit Tasks and see what happened to them."""
 
     def __init__(self, db_path, provider, new_sandbox, github, clock=time.monotonic, max_running=MAX_RUNNING,
-                 providers=None):
+                 providers=None, risky=None):
         self.log = EventLog(db_path)
         self.provider = provider  # for Tasks that name none
         self.providers = providers  # each person's own
+        self.risky = risky  # each person's own list of Risky commands
         self.new_sandbox = new_sandbox
         self.github = github
         self.clock = clock
@@ -90,6 +91,10 @@ class TaskService:
                 p["name"] == name for p in self.providers.names(person))):
             raise ValueError(f"{person} has no Provider named {name}")
 
+    def _risky_for(self, task_id):
+        creator = self.events(task_id)[0].get("creator")
+        return self.risky.get(creator) if self.risky and creator else None
+
     def _provider_for(self, task_id):
         events = self.events(task_id)
         name = events[0].get("provider")
@@ -106,6 +111,16 @@ class TaskService:
             raise loop.NeedsPerson(f"the Provider {name} no longer exists: switch to another") from None
         except RuntimeError as error:
             raise loop.NeedsPerson(str(error)) from None
+
+    def approve(self, task_id, allow, wait=False):
+        """Answer the Risky command a Task is waiting to run; a Task paused by waiting carries on."""
+        self._activate()
+        task = self.task(task_id)
+        if not task["pending_approval"]:
+            raise ValueError(f"Task {task_id} is not waiting for approval")
+        self.log.append(task_id, "approval", id=task["pending_approval"]["id"], allow=bool(allow))
+        if task["status"] == "paused":
+            self.resume(task_id, wait=wait)
 
     def stop(self, task_id):
         """End a Task that is queued or working; it stops before its next step."""
@@ -253,8 +268,12 @@ class TaskService:
             raise KeyError(f"no Task {task_id}")
         fresh = {"status": "running", "reason": None, "pull_request": None, "draft_available": False}
         submitted = events[0]
-        task, started = dict(fresh), False
+        task, started, pending = dict(fresh), False, None
         for event in events:
+            if event["type"] == "approval_requested":
+                pending = {"id": event["id"], "command": event["command"], "reason": event["reason"]}
+            elif event["type"] == "approval" or (event["type"] == "finished" and event["status"] != "paused"):
+                pending = None
             if event["type"] in _NEW_WORK:  # the pull request outlives the work that opened it
                 task, started = {**fresh, "pull_request": task["pull_request"]}, False
             elif event["type"] == "attempt":
@@ -265,7 +284,7 @@ class TaskService:
             task["status"] = "queued"
         switched = [e["name"] for e in events if e["type"] == "provider_switched"]
         return {**task, "id": task_id, "repo": submitted["repo"], "request": submitted["request"],
-                "creator": submitted.get("creator"), "provider": (switched or [submitted.get("provider")])[-1]}
+                "creator": submitted.get("creator"), "pending_approval": pending, "provider": (switched or [submitted.get("provider")])[-1]}
 
     def tasks(self):
         """Every Task, oldest first."""
@@ -328,7 +347,8 @@ class TaskService:
 
         try:
             final_reply = loop.run(task_id, self.log, self._provider_for(task_id), sandbox, testing,
-                                   resumed=bool(earlier), check_time=check_time)
+                                   resumed=bool(earlier), check_time=check_time,
+                                   risky=self._risky_for(task_id))
             if self._stopped(task_id):  # pressed during the tests
                 raise loop.Stopped()
         except loop.Stopped:

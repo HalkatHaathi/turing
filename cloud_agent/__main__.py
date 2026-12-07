@@ -9,6 +9,7 @@ from .docker_sandbox import DockerSandbox
 from .fakes import LocalSandbox, RecordingGitHub, ScriptedProvider
 from .github import GitHubApp
 from .providers import ProviderStore
+from .risky import RiskyList
 from .provider import AnthropicProvider, OpenAIProvider, read_env
 from .service import TaskService
 
@@ -20,6 +21,8 @@ def main():
     parser.add_argument("repo", nargs="?", help="owner/name on GitHub, or the path of a local git repository")
     parser.add_argument("request", nargs="?", help="the Task in plain text")
     parser.add_argument("--resume", metavar="TASK", help="Continue a paused Task in a new Sandbox")
+    parser.add_argument("--approve", metavar="TASK", help="allow the Risky command a Task is waiting to run")
+    parser.add_argument("--reject", metavar="TASK", help="refuse the Risky command a Task is waiting to run")
     parser.add_argument("--follow-up", nargs=2, metavar=("TASK", "MESSAGE"),
                         help="ask for more commits on a Task's pull request (repositories on GitHub)")
     parser.add_argument("--script", help="JSON list of replies to use instead of a real model. With the "
@@ -62,7 +65,8 @@ def main():
         if args.repo:
             github.of(args.repo)
         service = TaskService(args.db, provider, new_sandbox, github, max_running=args.tasks_at_once,
-                              providers=ProviderStore(args.db) if args.web else None)
+                              providers=ProviderStore(args.db) if args.web else None,
+                              risky=RiskyList(args.db) if args.web else None)
         if args.web:
             from . import web
             threading.Thread(target=service.wait, daemon=True).start()  # Tasks the last Host left unfinished
@@ -77,6 +81,10 @@ def main():
         if args.resume:
             service.resume(args.resume)
             done.append(args.resume)
+        for task_id, allow in ((args.approve, True), (args.reject, False)):
+            if task_id:
+                service.approve(task_id, allow, wait=True)
+                done.append(task_id)
         if args.follow_up:
             service.follow_up(*args.follow_up)
             done.append(args.follow_up[0])

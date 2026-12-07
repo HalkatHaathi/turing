@@ -4,8 +4,8 @@
 
 **Blocked by:** 07, 10
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Destroying data or deleting pre-existing files waits for the creator
-- [ ] Unanswered requests pause the Task and stay pending
-- [ ] The list is editable; files the agent created delete freely
+- [x] Destroying data or deleting pre-existing files waits for the creator
+- [x] Unanswered requests pause the Task and stay pending
+- [x] The list is editable; files the agent created delete freely

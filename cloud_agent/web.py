@@ -63,6 +63,8 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo):
                 return self.send(200, (_STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
             if url.path == "/app.js":
                 return self.send(200, (_STATIC / "app.js").read_bytes(), "text/javascript; charset=utf-8")
+            if parts == ["api", "risky"]:
+                return self.send(200, service.risky.get(person) if service.risky else [])
             if parts == ["api", "providers"]:
                 return self.send(200, service.providers.names(person) if service.providers else [])
             if parts[:2] == ["api", "tasks"] and len(parts) == 2:
@@ -97,6 +99,15 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo):
                 return self.send(400, {"error": "send a JSON object"})
             parts = self.path.strip("/").split("/")
             try:
+                if parts == ["api", "risky"] and service.risky:
+                    patterns = body.get("patterns")
+                    if not isinstance(patterns, list):
+                        return self.send(400, {"error": "send a list of patterns"})
+                    try:
+                        service.risky.set(person, patterns)
+                    except ValueError as error:
+                        return self.send(400, {"error": str(error)})
+                    return self.send(200, service.risky.get(person))
                 if parts == ["api", "providers"] and service.providers:
                     try:
                         service.providers.add(
@@ -123,7 +134,7 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo):
                     except ValueError as error:
                         return self.send(400, {"error": str(error)})
                 if parts[:2] == ["api", "tasks"] and len(parts) == 4 and parts[3] in ("follow-up", "resume", "stop", "message",
-                                                                              "switch-provider"):
+                                                                              "switch-provider", "approve"):
                     task = service.task(parts[2])
                     if task["creator"] != person:
                         return self.send(403, {"error": "only the person who created a Task can control it"})
@@ -131,6 +142,8 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo):
                         service.stop(parts[2])
                     elif parts[3] == "message":
                         service.message(parts[2], _words(body.get("text")))
+                    elif parts[3] == "approve":
+                        service.approve(parts[2], body.get("allow") is True)
                     elif parts[3] == "switch-provider":
                         name = _words(body.get("name"))
                         if not (service.providers and any(p["name"] == name for p in service.providers.names(person))):

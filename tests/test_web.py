@@ -143,6 +143,32 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.ask("POST", f"/api/tasks/{task_id}/resume", {})[0], 202)
         self.assertEqual(self.until(task_id, "pull_request_opened")["provider"], "good")
 
+    def test_only_the_creator_answers_a_risky_command_and_each_person_has_a_list(self):
+        from cloud_agent.risky import RiskyList
+        service = TaskService(self.tmp / "events.db",
+                              ScriptedProvider([base.NO_TESTS, base.call("run_command", command="rm greeting.txt"),
+                                                base.say("done")]),
+                              LocalSandbox, self.github, risky=RiskyList(self.tmp / "events.db"))
+        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda repo: True)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.addCleanup(lambda: time.sleep(0.3))
+        task_id = self.submit()
+        deadline = time.monotonic() + 30
+        while not self.ask("GET", f"/api/tasks/{task_id}")[1]["pending_approval"]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+        bob = "bob@example.test"
+        self.assertEqual(self.ask("POST", f"/api/tasks/{task_id}/approve", {"allow": True}, bob)[0], 403)
+        self.assertEqual(self.ask("POST", f"/api/tasks/{task_id}/approve", {"allow": True})[0], 202)
+        self.until(task_id, "pull_request_opened")
+        self.assertEqual(self.ask("POST", "/api/risky", {"patterns": ["\\bnpm\\b"]})[0], 200)
+        self.assertEqual(self.ask("GET", "/api/risky")[1], ["\\bnpm\\b"])
+        self.assertIn("\\brm\\b", self.ask("GET", "/api/risky", user=bob)[1])  # his own, still the defaults
+        self.assertEqual(self.ask("POST", "/api/risky", {"patterns": ["("]})[0], 400)
+        self.assertEqual(self.ask("POST", "/api/risky", {"patterns": "x"})[0], 400)
+
     def test_unknown_tasks_and_bad_requests_are_refused(self):
         self.start()
         self.assertEqual(self.ask("GET", "/api/tasks/nope")[0], 404)

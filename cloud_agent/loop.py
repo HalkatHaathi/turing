@@ -1,5 +1,11 @@
 """The Agent loop: model calls and tool use, with the Event log as its only memory."""
+import time
 
+from .risky import DEFAULTS, needs_approval
+
+# how long a Risky command waits for its approval before the Task pauses (the request stays pending)
+APPROVAL_WAIT = 15 * 60
+APPROVAL_POLL = 0.3
 # how often the agent may claim to be done and be shown wrong
 MAX_ATTEMPTS = 5
 # shortcut: long output is cut, proper context management is ticket 16
@@ -88,14 +94,15 @@ def _fitted(call):
     return {**call, "input": fitted}
 
 
-def run(task_id, log, provider, sandbox, testing, resumed=False, check_time=lambda: None):
+def run(task_id, log, provider, sandbox, testing, resumed=False, check_time=lambda: None, risky=None):
     """Work on the Task until the model is done and the testing rules agree; return its last message.
 
     check_time raises OutOfTime once nothing new should be started.
     """
     try:
         try:
-            return _run(task_id, log, provider, sandbox, testing, resumed, check_time)
+            return _run(task_id, log, provider, sandbox, testing, resumed, check_time,
+                        DEFAULTS if risky is None else risky)
         except Interrupted:
             check_time()  # a Sandbox that dies of old age is not a fault to resume from by itself
             raise
@@ -104,10 +111,10 @@ def run(task_id, log, provider, sandbox, testing, resumed=False, check_time=lamb
         raise
 
 
-def _run(task_id, log, provider, sandbox, testing, resumed, check_time):
+def _run(task_id, log, provider, sandbox, testing, resumed, check_time, risky):
     reply = _unhandled(log.read(task_id))
     if reply and reply["tool_calls"]:
-        _take_up(task_id, log, sandbox, testing, reply, check_time)
+        _take_up(task_id, log, sandbox, testing, reply, check_time, risky)
         reply = None
     if resumed:
         log.append(task_id, "restored")
@@ -135,7 +142,7 @@ def _run(task_id, log, provider, sandbox, testing, resumed, check_time):
                 log.append(task_id, "tool_result", id=call["id"],
                            output="not run: the person sent a message first, which you will now see")
                 continue
-            _step(task_id, log, sandbox, testing, call)
+            _step(task_id, log, sandbox, testing, call, risky, check_time)
         reply = None
 
 
@@ -208,7 +215,7 @@ def _since_last_reply(events):
     return events[max(i for i, event in enumerate(events) if event["type"] == "reply"):]
 
 
-def _take_up(task_id, log, sandbox, testing, reply, check_time):
+def _take_up(task_id, log, sandbox, testing, reply, check_time, risky):
     """Answer the calls an earlier attempt left open, without blindly running a command twice."""
     since = _since_last_reply(log.read(task_id))
     started = {e["id"] for e in since if e["type"] == "tool_started"}
@@ -229,10 +236,37 @@ def _take_up(task_id, log, sandbox, testing, reply, check_time):
                        output="not run: the person sent a message first, which you will now see")
         else:  # never started, or safe to repeat
             check_time()
-            _step(task_id, log, sandbox, testing, call)
+            _step(task_id, log, sandbox, testing, call, risky, check_time)
 
 
-def _step(task_id, log, sandbox, testing, call):
+def _gate(task_id, log, sandbox, testing, call, risky, check_time):
+    """None when the call may run; otherwise what to tell the agent instead. Waits for a person if need be."""
+    command = call.get("input", {}).get("command")
+    if call.get("name") != "run_command" or not isinstance(command, str):
+        return None
+    if not needs_approval(command, testing.existing_paths(), risky):
+        return None
+    since = _since_last_reply(log.read(task_id))
+    if not any(e["type"] == "approval_requested" and e["id"] == call["id"] for e in since):
+        log.append(task_id, "approval_requested", id=call["id"], command=command,
+                   reason="this command may destroy data or delete files that existed before the Task")
+    deadline = time.monotonic() + APPROVAL_WAIT
+    while True:
+        answers = [e for e in _since_last_reply(log.read(task_id))
+                   if e["type"] == "approval" and e["id"] == call["id"]]
+        if answers:
+            return None if answers[-1]["allow"] else "not run: the person refused this command"
+        check_time()  # a stop, or the end of the Sandbox's time
+        if time.monotonic() >= deadline:
+            raise NeedsPerson(f"waiting for your approval of: {command}")
+        time.sleep(APPROVAL_POLL)
+
+
+def _step(task_id, log, sandbox, testing, call, risky, check_time):
+    refused = _gate(task_id, log, sandbox, testing, call, risky, check_time)
+    if refused is not None:
+        log.append(task_id, "tool_result", id=call["id"], output=refused)
+        return
     log.append(task_id, "tool_started", id=call["id"])
     output = _cut(_use(sandbox, testing, call))
     if call.get("name") != "read_file":

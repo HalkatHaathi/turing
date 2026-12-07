@@ -4,7 +4,7 @@ Hand it a repository and a task, and get a pull request. Design: [docs/SPEC.md](
 
 ## Status
 
-Done: tickets 01 (core flow), 02 (real model, OpenAI-compatible), 03 (Docker Sandbox), 04 (real pull requests), 05 (testing rules), 06 (surviving crashes) and 07 (time limits and follow-ups) 08 (queue) 09 (web app: submit and watch) 10 (stop and messages) and 11 (choose a provider).
+Done: tickets 01 (core flow), 02 (real model, OpenAI-compatible), 03 (Docker Sandbox), 04 (real pull requests), 05 (testing rules), 06 (surviving crashes) and 07 (time limits and follow-ups) 08 (queue) 09 (web app: submit and watch) 10 (stop and messages) 11 (choose a provider) and 12 (risky command approval).
 
 ## Run
 
@@ -72,6 +72,10 @@ Stop ends a queued or working Task before its next step (a model call or command
 ## Providers and keys
 
 In the web app each person adds their own Providers (a name, Anthropic or OpenAI-compatible format, a model, an optional base URL and a key) and picks one for each Task. Keys are stored encrypted (Fernet) with a master key in `<db>.key` beside the database (mode 600), or in `CLOUD_AGENT_MASTER_KEY`; they are never listed, logged or given to a Sandbox. Keep that file out of any backup of the database, or the encryption protects nothing. A Task paused by a bad key or an empty balance can switch to another of its creator's Providers, then continue.
+
+## Risky commands
+
+A command that may destroy data or delete files that existed before the Task (`rm` of such files, `git reset --hard`, `git clean`, forced pushes, `DROP TABLE`, `find -delete`, and so on) waits for its creator to approve or reject it, in the web app or with `--approve TASK` / `--reject TASK`. Deleting files the agent created itself needs no approval. After 15 minutes without an answer the Task pauses and the request stays pending; answering a paused Task's request also continues it. Each person edits their own list of patterns on the page (regular expressions; the defaults apply until they save one). The list catches mistakes: an agent can still write code that deletes things, so this is not a security boundary.
 
 ## Queue
 

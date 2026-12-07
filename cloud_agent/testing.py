@@ -45,6 +45,11 @@ class Testing:
         self.saved = ""  # the changes as of the last Checkpoint
         self.outdated = False  # the baseline was measured before the branch took its present shape
 
+    def existing_paths(self):
+        """The paths that were in the repository before the agent began (after setup)."""
+        output = git(self.sandbox, f"ls-tree -r -z --name-only {self.base}")
+        return {name for name in re.split(r"[\0\n]", output) if name}
+
     def recall(self, events):
         """Take over what an earlier attempt established, from the Event log."""
         for event in events:
