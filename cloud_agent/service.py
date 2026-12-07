@@ -272,7 +272,8 @@ class TaskService:
         for event in events:
             if event["type"] == "approval_requested":
                 pending = {"id": event["id"], "command": event["command"], "reason": event["reason"]}
-            elif event["type"] == "approval" or (event["type"] == "finished" and event["status"] != "paused"):
+            elif event["type"] == "approval" or (event["type"] == "finished" and event["status"] != "paused") \
+                    or (event["type"] == "tool_result" and pending and event["id"] == pending["id"]):
                 pending = None
             if event["type"] in _NEW_WORK:  # the pull request outlives the work that opened it
                 task, started = {**fresh, "pull_request": task["pull_request"]}, False

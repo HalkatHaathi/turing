@@ -16,10 +16,14 @@ DEFAULTS = [
     r"\bgit\s+push\b.*(--force|-f\b|--delete|\s:\S)",
     r"\bdrop\s+(table|database|schema|index)\b", r"\btruncate\b", r"\bdelete\s+from\b",
     r"\bfind\b.*(-delete|-exec\s+rm)", r"\bmkfs\b", r"\bdd\b.*\bof=",
+    r"\bmv\b", r"\bcp\b", r"\bsed\s+(-\w*i|--in-place)",
 ]
 _DELETERS = ("rm", "rmdir", "unlink")
+_REPLACERS = ("mv", "cp")  # they overwrite or move away what is at their target
+MAX_LENGTH = 5000  # longer than any command written by hand; and a bound on what a pattern must chew through
 _COMPOUND = {";", "&&", "||", "|", "&", "(", ")", "\n"}
 # these only show or search text, so a word in their arguments is not an action
+_NESTED = re.compile(r"\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*{]")  # shortcut: a hand-made check for the usual ReDoS shape
 _HARMLESS = ("echo", "printf", "grep", "egrep", "rg", "cat", "ls", "man", "which")
 
 
@@ -27,45 +31,62 @@ def _matches(command, patterns):
     return any(re.search(pattern, command, re.IGNORECASE) for pattern in patterns)
 
 
-def needs_approval(command, existing, patterns=DEFAULTS):
-    """Whether the command must wait for approval; `existing` is the paths that were there before the Task."""
+def needs_approval(command, existing, patterns=DEFAULTS, root="/workspace/repo"):
+    """Whether the command must wait for approval.
+
+    `existing` is the paths that were in the repository before the Task, or a function giving them (asked only
+    if needed); `root` is where the repository is in the Sandbox.
+    """
+    if len(command) > MAX_LENGTH:
+        return True
     if not _matches(command, patterns):
         return False
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()")
-        lexer.whitespace_split = True
-        words = list(lexer)
-    except ValueError:  # cannot tell what it does
-        return True
-    simple, current = [], []
-    for word in words:
-        if word in _COMPOUND or set(word) <= set(";&|()"):
-            simple.append(current)
-            current = []
-        else:
-            current.append(word)
-    simple.append(current)
     moved = False  # after a cd the paths mean something else
-    for parts in (p for p in simple if p):
-        if parts[0] in _HARMLESS:
-            continue
-        if _matches(shlex.join(parts), patterns) and (moved or not _deletes_only_new_files(parts, existing)):
+    names = existing if callable(existing) else (lambda: existing)
+    for line in command.split("\n"):
+        try:
+            lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|()")
+            lexer.whitespace_split = True
+            words = list(lexer)
+        except ValueError:  # cannot tell what it does
             return True
-        moved = moved or parts[0] in ("cd", "pushd")
+        simple, current = [], []
+        for word in words:
+            if word in _COMPOUND or set(word) <= set(";&|()"):
+                simple.append(current)
+                current = []
+            else:
+                current.append(word)
+        simple.append(current)
+        for parts in (p for p in simple if p):
+            text = shlex.join(parts)
+            # a substitution runs whatever is inside it, whatever the command around it is
+            if parts[0] in _HARMLESS and "`" not in line and "$(" not in line and "<(" not in line:
+                continue
+            if _matches(text, patterns) and (moved or not _touches_only_new_files(parts, names, root)):
+                return True
+            moved = moved or parts[0] in ("cd", "pushd")
     return False
 
 
-def _deletes_only_new_files(parts, existing):
-    if parts[0] not in _DELETERS:
+def _touches_only_new_files(parts, names, root):
+    if parts[0] not in _DELETERS + _REPLACERS:
         return False
-    for target in (p for p in parts[1:] if not p.startswith("-")):
+    targets = [p for p in parts[1:] if not p.startswith("-")]
+    if parts[0] == "cp":
+        targets = targets[-1:]  # copying leaves the source alone
+    existing = None
+    for target in targets:
         if any(c in target for c in "*?[]$`~{}"):  # not knowable before it runs
             return False
         path = posixpath.normpath(target)
-        if path.startswith("/") or path == "." or path.startswith(".."):
-            if path in ("/", ".") or path.startswith(".."):
-                return False
+        if path == root or path.startswith(root + "/"):
+            path = posixpath.relpath(path, root)
+        if path in ("/", ".") or path.startswith(".."):
+            return False
+        if path.startswith("/"):
             continue  # elsewhere on the Sandbox: not the repository's data
+        existing = names() if existing is None else existing
         if path in existing or any(name.startswith(path + "/") for name in existing):
             return False
     return True
@@ -88,6 +109,8 @@ class RiskyList:
         if len(patterns) > 200 or any(not isinstance(p, str) or len(p) > 300 for p in patterns):
             raise ValueError("too many or too long patterns")
         for pattern in patterns:
+            if _NESTED.search(pattern):
+                raise ValueError(f"a repeated group inside a repeated group can hang a Task: {pattern}")
             try:
                 re.compile(pattern)
             except re.error as error:

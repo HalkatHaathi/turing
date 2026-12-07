@@ -244,7 +244,7 @@ def _gate(task_id, log, sandbox, testing, call, risky, check_time):
     command = call.get("input", {}).get("command")
     if call.get("name") != "run_command" or not isinstance(command, str):
         return None
-    if not needs_approval(command, testing.existing_paths(), risky):
+    if not needs_approval(command, testing.existing_paths, risky, str(getattr(sandbox, "root", "/workspace/repo"))):
         return None
     since = _since_last_reply(log.read(task_id))
     if not any(e["type"] == "approval_requested" and e["id"] == call["id"] for e in since):

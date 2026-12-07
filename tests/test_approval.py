@@ -32,11 +32,40 @@ class ApprovalTest(unittest.TestCase):
         for command in ("rm greeting.txt", "rm -rf src", "rm *", 'rm "$FILE"', "bash -c 'rm greeting.txt'",
                         "cd src && rm app.py", "git reset --hard", "git clean -fd", "git push --force origin x",
                         "psql -c 'DROP TABLE users'", "find . -name '*.py' -delete", "ls | xargs rm",
-                        "rm 'unbalanced", "git checkout ."):
+                        "rm 'unbalanced", "git checkout .", "echo hi\nrm greeting.txt", "ls\nrm src/app.py",
+                        "cat <<E\nhi\nE\nrm greeting.txt", "cat `rm greeting.txt`", "echo $(rm greeting.txt)",
+                        "rm /workspace/repo/greeting.txt", "rm ./greeting.txt", "rm src/../greeting.txt",
+                        "mv new.txt greeting.txt", "mv greeting.txt gone.txt", "cp new.txt src/app.py",
+                        "x" * 6000):
             self.assertTrue(needs_approval(command, kept), command)
         for command in ("echo hi", "ls -la", "python -m unittest", "rm scratch.txt", "rm -rf build/",
-                        "rm /tmp/x", "git status", "git commit -am done", "echo rm"):
+                        "rm /tmp/x", "git status", "git commit -am done", "echo rm", "echo hi\nrm scratch.txt",
+                        "mv new.txt other.txt", "cp greeting.txt copy.txt", "rm /workspace/repo/scratch.txt"):
             self.assertFalse(needs_approval(command, kept), command)
+
+    def test_a_pattern_that_could_hang_a_task_is_refused(self):
+        risky = RiskyList(self.tmp / "events.db")
+        for pattern in (r"(a+)+$", r"(\w+\s?)+$", r"(.*)*x"):
+            with self.assertRaises(ValueError, msg=pattern):
+                risky.set("alice", [pattern])
+
+    def test_the_real_defaults_apply_when_no_list_is_given(self):
+        from cloud_agent import risky
+        with mock.patch.object(loop, "DEFAULTS", risky.DEFAULTS):
+            service = TaskService(self.tmp / "events.db", ScriptedProvider([base.NO_TESTS, REMOVE, base.say("done")]),
+                                  LocalSandbox, self.github)
+            task_id = service.submit(str(self.repo), "Tidy", wait=False)  # no creator, no list: the CLI's case
+            self.until(service, task_id, lambda t: t["pending_approval"])
+            service.approve(task_id, False)
+            self.until(service, task_id, lambda t: t["status"] == "no_changes")
+
+    def test_a_request_the_agent_no_longer_waits_for_is_not_left_pending(self):
+        with mock.patch.object(loop, "APPROVAL_WAIT", 0.3):
+            service, task_id = self.start(REMOVE, base.say("done"))
+            self.until(service, task_id, lambda t: t["status"] == "paused")
+        self.assertTrue(service.task(task_id)["pending_approval"])
+        service.log.append(task_id, "tool_result", id=service.task(task_id)["pending_approval"]["id"], output="x")
+        self.assertIsNone(service.task(task_id)["pending_approval"])
 
     def test_a_safe_command_just_runs(self):
         service, task_id = self.start(base.call("run_command", command="echo hi"), base.say("done"))
