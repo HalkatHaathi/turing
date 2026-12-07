@@ -4,7 +4,7 @@
 
 **Blocked by:** 14
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The agent opens, clicks and screenshots; the creator can take over
-- [ ] Models without image support use page text
+- [x] The agent opens, clicks and screenshots; the creator can take over
+- [x] Models without image support use page text
