@@ -4,7 +4,7 @@
 
 **Blocked by:** 09
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Stop ends the Task
-- [ ] A message is read before the next step
+- [x] Stop ends the Task
+- [x] A message is read before the next step

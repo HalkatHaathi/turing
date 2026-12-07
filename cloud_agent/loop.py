@@ -19,6 +19,7 @@ HAND_OFF = ("The time for this Sandbox is nearly up. Without calling any tool, r
             "for whoever continues: what is done, what remains, and anything learned that would otherwise be lost.")
 DROPPED = ("Changes saved from earlier could not be applied to the branch as it is now: they may already be on "
            "it, or conflict with it. Check what it holds.")
+MESSAGE = "A message from the person who gave you the task: "
 FOLLOW_UP = "A follow-up on your pull request; a new Sandbox holds its branch:\n"
 RESTORED = ("The work was interrupted and continues in a new Sandbox. Your file changes were restored; "
             "anything installed or running was not, nor were commits or stashes made there "
@@ -27,6 +28,10 @@ RESTORED = ("The work was interrupted and continues in a new Sandbox. Your file 
 
 class Interrupted(Exception):
     """A passing fault: the work can be taken up again in a new Sandbox."""
+
+
+class Stopped(Exception):
+    """The person who created the Task ended it."""
 
 
 class SandboxLost(Interrupted):
@@ -110,6 +115,9 @@ def _run(task_id, log, provider, sandbox, testing, resumed, check_time):
         if reply is None:
             check_time()
             reply = _ask(task_id, log, provider)
+        if not reply["tool_calls"] and _unread(log.read(task_id)):
+            reply = None  # words from the person came while this was written: they are read first
+            continue
         if not reply["tool_calls"]:
             check_time()  # the tests may take long
             problem = testing.verify(reply["text"])
@@ -120,20 +128,25 @@ def _run(task_id, log, provider, sandbox, testing, resumed, check_time):
             log.append(task_id, "feedback", text=problem)
         for call in reply["tool_calls"]:
             check_time()
+            if _unread(log.read(task_id)):  # not run, so that the next step is taken knowing the message
+                log.append(task_id, "tool_result", id=call["id"],
+                           output="not run: the person sent a message first, which you will now see")
+                continue
             _step(task_id, log, sandbox, testing, call)
         reply = None
 
 
 def _ask(task_id, log, provider):
+    events = log.read(task_id)
     try:
-        reply = provider.complete(_messages(log.read(task_id)), TOOLS)
+        reply = provider.complete(_messages(events), TOOLS)
     except NeedsPerson:
         raise
     except Exception as error:
         raise Interrupted(f"{type(error).__name__}: {error}") from None
     # recorded fitted, so that the history the model reads back shows the right names
     reply = {"text": reply["text"], "tool_calls": [_fitted(call) for call in reply["tool_calls"]]}
-    log.append(task_id, "reply", **reply)
+    log.append(task_id, "reply", read=_count(events, "message"), **reply)
     return reply
 
 
@@ -162,6 +175,12 @@ def since_followup(events):
     """The events since the latest follow-up, or all of them."""
     starts = [i for i, event in enumerate(events) if event["type"] == "followup"]
     return events[starts[-1]:] if starts else events
+
+
+def _unread(events):
+    """Whether a message came after the model was last asked, so that its latest reply never saw it."""
+    replies = [event for event in events if event["type"] == "reply"]
+    return bool(replies) and _count(events, "message") > replies[-1].get("read", 0)
 
 
 def _count(events, type):
@@ -250,6 +269,7 @@ def _use(sandbox, testing, call):
 def _messages(events):
     messages = [{"role": "system", "text": INSTRUCTIONS}]
     note = ""  # the handoff note not yet passed on
+    held, sent = [], 0  # messages from the person, passed on once every call has its answer
     for event in events:
         if event["type"] == "submitted":
             messages.append({"role": "user", "text": event["request"]})
@@ -267,7 +287,16 @@ def _messages(events):
         elif event["type"] == "feedback":
             messages.append({"role": "user", "text": f"Not done yet. {event['text']}"})
         elif event["type"] == "reply":
+            # the messages the reply was written with come before it; later ones come after
+            seen = held[:max(0, event.get("read", sent) - (sent - len(held)))]
+            held = held[len(seen):]
+            messages += [{"role": "user", "text": MESSAGE + text} for text in seen]
             messages.append({"role": "assistant", "text": event["text"], "tool_calls": event["tool_calls"]})
         elif event["type"] == "tool_result":
             messages.append({"role": "tool", "id": event["id"], "output": event["output"]})
+        elif event["type"] == "message":
+            held.append(event["text"])
+            sent += 1
+    if held and not _answers_owed(messages):
+        messages += [{"role": "user", "text": MESSAGE + text} for text in held]
     return messages

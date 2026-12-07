@@ -95,11 +95,15 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo):
                             and repo.strip() and repo_ok(repo.strip())):
                         return self.send(400, {"error": "give a GitHub repository as owner/name and a request"})
                     return self.send(201, {"id": service.submit(repo.strip(), request, wait=False, creator=person)})
-                if parts[:2] == ["api", "tasks"] and len(parts) == 4 and parts[3] in ("follow-up", "resume"):
+                if parts[:2] == ["api", "tasks"] and len(parts) == 4 and parts[3] in ("follow-up", "resume", "stop", "message"):
                     task = service.task(parts[2])
                     if task["creator"] != person:
                         return self.send(403, {"error": "only the person who created a Task can control it"})
-                    if parts[3] == "resume":
+                    if parts[3] == "stop":
+                        service.stop(parts[2])
+                    elif parts[3] == "message":
+                        service.message(parts[2], str(body.get("text", "")))
+                    elif parts[3] == "resume":
                         service.resume(parts[2], wait=False)
                     else:
                         service.follow_up(parts[2], str(body.get("message", "")), wait=False)

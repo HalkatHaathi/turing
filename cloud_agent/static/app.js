@@ -54,6 +54,11 @@ async function one(id) {
       shownStatus = task.status;
       controls.replaceChildren();
       // anyone may press these: the server refuses whoever did not create the Task
+      if (task.status === "queued" || task.status === "running") {
+        const text = el("textarea", {rows: 2, placeholder: "Tell the agent something; it reads this before its next step"});
+        controls.append(el("button", {textContent: "Stop", onclick: () => act("stop")}), text,
+          el("button", {textContent: "Send message", onclick: async () => { await act("message", {text: text.value}); text.value = ""; }}));
+      }
       if (task.status === "paused") controls.append(el("button", {textContent: "Continue", onclick: () => act("resume")}));
       if (task.pull_request && !["queued", "running", "paused"].includes(task.status)) {
         const message = el("textarea", {rows: 3, placeholder: "More work on this pull request"});

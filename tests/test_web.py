@@ -78,10 +78,18 @@ class WebTest(unittest.TestCase):
         self.until(task_id, "pull_request_opened")
         bob = "bob@example.test"
         self.assertEqual(self.ask("GET", f"/api/tasks/{task_id}", user=bob)[0], 200)
-        for action, body in (("follow-up", {"message": "more"}), ("resume", {})):
+        for action, body in (("follow-up", {"message": "more"}), ("resume", {}), ("stop", {}),
+                             ("message", {"text": "hi"})):
             self.assertEqual(self.ask("POST", f"/api/tasks/{task_id}/{action}", body, user=bob)[0], 403)
         self.assertEqual(self.ask("POST", f"/api/tasks/{task_id}/follow-up", {"message": "more"})[0], 202)
         self.until(task_id, "no_changes")
+
+    def test_the_creator_can_stop_and_message_only_a_task_at_work(self):
+        self.start(WRITE, base.say("Done."))
+        task_id = self.submit()
+        self.until(task_id, "pull_request_opened")
+        for action, body in (("stop", {}), ("message", {"text": "hi"})):
+            self.assertEqual(self.ask("POST", f"/api/tasks/{task_id}/{action}", body)[0], 409)
 
     def test_unknown_tasks_and_bad_requests_are_refused(self):
         self.start()

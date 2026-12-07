@@ -73,6 +73,28 @@ class TaskService:
         self.log.append(task_id, "followup", text=message)
         self._start(task_id, self._workflow_id(task_id), wait)
 
+    def stop(self, task_id):
+        """End a Task that is queued or working; it stops before its next step."""
+        self._at_work(task_id)
+        self.log.append(task_id, "stop_requested")
+
+    def message(self, task_id, text):
+        """Tell a Task that is queued or working something; it reads it before its next step."""
+        self._at_work(task_id)
+        if not text.strip():
+            raise ValueError("say something")
+        self.log.append(task_id, "message", text=text)
+
+    def _at_work(self, task_id):
+        self._activate()
+        if self.task(task_id)["status"] not in _ACTIVE:
+            raise ValueError(f"Task {task_id} is not queued or working")
+
+    def _stopped(self, task_id):
+        events = self.events(task_id)
+        since = events[max((i for i, e in enumerate(events) if e["type"] in _NEW_WORK), default=0):]
+        return any(e["type"] == "stop_requested" for e in since)
+
     def resume(self, task_id, wait=True):
         """Continue a paused Task in a new Sandbox, once a person has dealt with the reason."""
         self._activate()
@@ -143,6 +165,9 @@ class TaskService:
     def _drive(self, task_id):
         """Attempt the Task until it ends, or has been resumed as often as it may be."""
         while self.task(task_id)["status"] in _ACTIVE:
+            if self._stopped(task_id):
+                self._finish(task_id, "stopped", reason="stopped by the person who created it")
+                return
             events = self.events(task_id)
             since = events[max((i for i, e in enumerate(events) if e["type"] in _NEW_WORK), default=0):]
             attempts = [i for i, e in enumerate(since) if e["type"] == "attempt"]
@@ -154,6 +179,8 @@ class TaskService:
             self.log.append(task_id, "attempt")
             try:
                 self._work(task_id)
+            except loop.Stopped:
+                self._finish(task_id, "stopped", reason="stopped by the person who created it")
             except loop.NeedsPerson as error:
                 self._finish(task_id, "paused", reason=str(error))
             except loop.Interrupted as error:
@@ -212,6 +239,8 @@ class TaskService:
             born = self.clock()
 
             def check_time():
+                if self._stopped(task_id):
+                    raise loop.Stopped()
                 if self.clock() - born >= HAND_OFF_AFTER:
                     raise loop.OutOfTime(TIME_UP)
 
