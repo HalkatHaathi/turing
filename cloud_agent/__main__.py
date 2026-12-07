@@ -28,6 +28,9 @@ def main():
     parser.add_argument("--script", help="JSON list of replies to use instead of a real model. With the "
                                          "local Sandbox its commands run on THIS machine: read it first.")
     parser.add_argument("--sandbox", choices=["docker", "local"], default="docker")
+    parser.add_argument("--dev-user", metavar="NAME",
+                        help="with --web, act as this person when no Tailscale identity is sent: for trying the app "
+                             "on this machine only, never together with `tailscale serve`")
     parser.add_argument("--tasks-at-once", type=int, default=3, metavar="N",
                         help="how many Tasks work at once; the others queue (default 3)")
     parser.add_argument("--web", type=int, metavar="PORT",
@@ -70,7 +73,7 @@ def main():
         if args.web:
             from . import web
             threading.Thread(target=service.wait, daemon=True).start()  # Tasks the last Host left unfinished
-            server = web.make_server(service, "127.0.0.1", args.web)
+            server = web.make_server(service, "127.0.0.1", args.web, dev_user=args.dev_user)
             print(f"Serving on http://127.0.0.1:{args.web} (Ctrl-C to stop)", flush=True)
             try:
                 server.serve_forever()

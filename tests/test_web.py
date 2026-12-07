@@ -58,6 +58,16 @@ class WebTest(unittest.TestCase):
         for method, path in (("GET", "/"), ("GET", "/api/tasks"), ("POST", "/api/tasks")):
             self.assertEqual(self.ask(method, path, {} if method == "POST" else None, user=None)[0], 401, path)
 
+    def test_a_dev_user_stands_in_for_tailscale_only_when_asked(self):
+        self.start()
+        self.assertEqual(self.ask("GET", "/api/tasks", user=None)[0], 401)
+        self.server.shutdown()
+        service = TaskService(self.tmp / "other.db", ScriptedProvider([]), LocalSandbox, self.github)
+        self.server = make_server(service, "127.0.0.1", 0, dev_user="me")
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.assertEqual(self.ask("GET", "/api/tasks", user=None)[0], 200)
+
     def test_a_submitted_task_is_run_and_its_steps_can_be_watched(self):
         self.start(WRITE, base.say("Changed the greeting."))
         task_id = self.submit()

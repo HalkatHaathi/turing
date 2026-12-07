@@ -31,7 +31,7 @@ def _words(value):
     return value
 
 
-def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo):
+def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, dev_user=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -48,7 +48,8 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo):
             self.wfile.write(data)
 
         def who(self):
-            person = (self.headers.get(IDENTITY) or "").strip()
+            # dev_user: for trying the app on this machine without Tailscale; everyone is then that person
+            person = (self.headers.get(IDENTITY) or dev_user or "").strip()
             if not person:
                 self.send(401, {"error": "open this through Tailscale: no identity was given"})
             return person
@@ -61,6 +62,8 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo):
             parts = url.path.strip("/").split("/")
             if url.path == "/" or parts[0] == "tasks":
                 return self.send(200, (_STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
+            if url.path == "/app.css":
+                return self.send(200, (_STATIC / "app.css").read_bytes(), "text/css; charset=utf-8")
             if url.path == "/app.js":
                 return self.send(200, (_STATIC / "app.js").read_bytes(), "text/javascript; charset=utf-8")
             if parts == ["api", "risky"]:
