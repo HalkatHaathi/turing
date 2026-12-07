@@ -1,0 +1,80 @@
+"""Each person's Providers: a name, a format, a model, an optional base URL and a key kept encrypted.
+
+The key is encrypted with a master key kept in a file beside the database (or in
+CLOUD_AGENT_MASTER_KEY), so a copy of the database alone reveals nothing. Keep that file out of backups
+of the database if you want that to stay true. Keys are never listed, logged or given to a Sandbox.
+"""
+import os
+import re
+import sqlite3
+from contextlib import closing
+
+from cryptography.fernet import Fernet, InvalidToken
+
+from .provider import AnthropicProvider, OpenAIProvider
+
+FORMATS = ("openai", "anthropic")
+DEFAULT_URLS = {"openai": "https://openrouter.ai/api/v1", "anthropic": "https://api.anthropic.com"}
+_NAME = re.compile(r"[\w .-]{1,40}")
+
+
+def _make(format, model, key, base_url):
+    return (AnthropicProvider if format == "anthropic" else OpenAIProvider)(
+        key, model, base_url or DEFAULT_URLS[format])
+
+
+def _master(path):
+    if os.environ.get("CLOUD_AGENT_MASTER_KEY"):
+        return os.environ["CLOUD_AGENT_MASTER_KEY"].encode()
+    try:
+        file = os.open(f"{path}.key", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        with open(f"{path}.key", "rb") as existing:
+            return existing.read().strip()
+    key = Fernet.generate_key()
+    with os.fdopen(file, "wb") as created:
+        created.write(key)
+    return key
+
+
+class ProviderStore:
+    def __init__(self, db_path, make=None):
+        self.path = f"{os.fspath(db_path)}.providers"
+        self.make = make or _make
+        try:
+            self._fernet = Fernet(_master(os.fspath(db_path)))
+        except ValueError:
+            raise RuntimeError("the master key is not a valid key") from None
+        self._execute("CREATE TABLE IF NOT EXISTS providers (owner TEXT, name TEXT, format TEXT, model TEXT, "
+                      "base_url TEXT, key BLOB, PRIMARY KEY (owner, name))")
+
+    def add(self, owner, name, format, model, key, base_url=""):
+        if not _NAME.fullmatch(name) or format not in FORMATS or not model.strip() or not key.strip():
+            raise ValueError("give a name, a format (openai or anthropic), a model and a key")
+        self.make(format, model.strip(), key, base_url.strip())  # refuses what could not be used
+        self._execute("INSERT OR REPLACE INTO providers VALUES (?, ?, ?, ?, ?, ?)",
+                      (owner, name, format, model.strip(), base_url.strip(), self._fernet.encrypt(key.strip().encode())))
+
+    def names(self, owner):
+        rows = self._execute("SELECT name, format, model, base_url FROM providers WHERE owner = ? ORDER BY name",
+                             (owner,))
+        return [{"name": n, "format": f, "model": m, "base_url": u} for n, f, m, u in rows]
+
+    def remove(self, owner, name):
+        self._execute("DELETE FROM providers WHERE owner = ? AND name = ?", (owner, name))
+
+    def build(self, owner, name):
+        rows = self._execute("SELECT format, model, base_url, key FROM providers WHERE owner = ? AND name = ?",
+                             (owner, name))
+        if not rows:
+            raise KeyError(name)
+        format, model, base_url, token = rows[0]
+        try:
+            key = self._fernet.decrypt(token).decode()
+        except InvalidToken:
+            raise RuntimeError("the stored keys cannot be decrypted with this master key") from None
+        return self.make(format, model, key, base_url)
+
+    def _execute(self, sql, args=()):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            return db.execute(sql, args).fetchall()

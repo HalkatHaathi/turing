@@ -41,9 +41,11 @@ def _task_workflow(task_id):
 class TaskService:
     """The one public way to submit Tasks and see what happened to them."""
 
-    def __init__(self, db_path, provider, new_sandbox, github, clock=time.monotonic, max_running=MAX_RUNNING):
+    def __init__(self, db_path, provider, new_sandbox, github, clock=time.monotonic, max_running=MAX_RUNNING,
+                 providers=None):
         self.log = EventLog(db_path)
-        self.provider = provider
+        self.provider = provider  # for Tasks that name none
+        self.providers = providers  # each person's own
         self.new_sandbox = new_sandbox
         self.github = github
         self.clock = clock
@@ -52,13 +54,14 @@ class TaskService:
         self.max_running = max_running
         self._activate()
 
-    def submit(self, repo, request, wait=True, creator=None):
+    def submit(self, repo, request, wait=True, creator=None, provider=None):
         """Queue a Task and return its id once it has ended, or at once with wait=False.
 
         Failures are recorded, not raised."""
         self._activate()
+        self._owned(creator, provider)
         task_id = uuid.uuid4().hex[:12]
-        self.log.append(task_id, "submitted", repo=repo, request=request, creator=creator)
+        self.log.append(task_id, "submitted", repo=repo, request=request, creator=creator, provider=provider)
         self._start(task_id, task_id, wait)
         return task_id
 
@@ -72,6 +75,35 @@ class TaskService:
             raise ValueError("say what the follow-up should do")
         self.log.append(task_id, "followup", text=message)
         self._start(task_id, self._workflow_id(task_id), wait)
+
+    def switch_provider(self, task_id, name):
+        """Carry on a paused Task with another of its creator's Providers (then resume it)."""
+        self._activate()
+        task = self.task(task_id)
+        if task["status"] != "paused":
+            raise ValueError(f"Task {task_id} is not paused")
+        self._owned(task["creator"], name)
+        self.log.append(task_id, "provider_switched", name=name)
+
+    def _owned(self, person, name):
+        if name is not None and not (self.providers and any(
+                p["name"] == name for p in self.providers.names(person))):
+            raise ValueError(f"{person} has no Provider named {name}")
+
+    def _provider_for(self, task_id):
+        events = self.events(task_id)
+        name = events[0].get("provider")
+        for event in events:
+            if event["type"] == "provider_switched":
+                name = event["name"]
+        if name is None:
+            return self.provider
+        try:
+            return self.providers.build(events[0]["creator"], name)
+        except KeyError:
+            raise loop.NeedsPerson(f"the Provider {name} no longer exists: switch to another") from None
+        except RuntimeError as error:
+            raise loop.NeedsPerson(str(error)) from None
 
     def stop(self, task_id):
         """End a Task that is queued or working; it stops before its next step."""
@@ -229,8 +261,9 @@ class TaskService:
                 task.update({k: v for k, v in event.items() if k != "type"})
         if task["status"] == "running" and not started:
             task["status"] = "queued"
+        switched = [e["name"] for e in events if e["type"] == "provider_switched"]
         return {**task, "id": task_id, "repo": submitted["repo"], "request": submitted["request"],
-                "creator": submitted.get("creator")}
+                "creator": submitted.get("creator"), "provider": (switched or [submitted.get("provider")])[-1]}
 
     def tasks(self):
         """Every Task, oldest first."""
@@ -292,7 +325,7 @@ class TaskService:
             return self._save(task_id, sandbox, start, base, patch_since(sandbox, base))
 
         try:
-            final_reply = loop.run(task_id, self.log, self.provider, sandbox, testing,
+            final_reply = loop.run(task_id, self.log, self._provider_for(task_id), sandbox, testing,
                                    resumed=bool(earlier), check_time=check_time)
             if self._stopped(task_id):  # pressed during the tests
                 raise loop.Stopped()

@@ -8,6 +8,7 @@ import os
 from .docker_sandbox import DockerSandbox
 from .fakes import LocalSandbox, RecordingGitHub, ScriptedProvider
 from .github import GitHubApp
+from .providers import ProviderStore
 from .provider import AnthropicProvider, OpenAIProvider, read_env
 from .service import TaskService
 
@@ -41,15 +42,17 @@ def main():
     else:
         settings = read_env(args.env_file)
         missing = [n for n in ("CLOUD_AGENT_API_KEY", "CLOUD_AGENT_MODEL") if not settings.get(n)]
-        if missing:
+        provider = None  # in the web app, people add their own
+        if missing and not args.web:
             parser.error(f"set {' and '.join(missing)} in {args.env_file} (see .env.example)")
-        try:
-            anthropic = settings.get("CLOUD_AGENT_PROVIDER") == "anthropic"
-            provider = (AnthropicProvider if anthropic else OpenAIProvider)(
-                settings["CLOUD_AGENT_API_KEY"], settings["CLOUD_AGENT_MODEL"],
-                settings.get("CLOUD_AGENT_BASE_URL") or ("https://api.anthropic.com" if anthropic else DEFAULT_BASE_URL))
-        except ValueError as error:
-            parser.error(str(error))
+        if not missing:
+            try:
+                anthropic = settings.get("CLOUD_AGENT_PROVIDER") == "anthropic"
+                provider = (AnthropicProvider if anthropic else OpenAIProvider)(
+                    settings["CLOUD_AGENT_API_KEY"], settings["CLOUD_AGENT_MODEL"],
+                    settings.get("CLOUD_AGENT_BASE_URL") or ("https://api.anthropic.com" if anthropic else DEFAULT_BASE_URL))
+            except ValueError as error:
+                parser.error(str(error))
 
     if bool(args.repo) != bool(args.request):
         parser.error("give both a repository and a request, or neither")
@@ -58,7 +61,8 @@ def main():
     try:
         if args.repo:
             github.of(args.repo)
-        service = TaskService(args.db, provider, new_sandbox, github, max_running=args.tasks_at_once)
+        service = TaskService(args.db, provider, new_sandbox, github, max_running=args.tasks_at_once,
+                              providers=ProviderStore(args.db) if args.web else None)
         if args.web:
             from . import web
             threading.Thread(target=service.wait, daemon=True).start()  # Tasks the last Host left unfinished

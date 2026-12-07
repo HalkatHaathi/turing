@@ -4,7 +4,7 @@ Hand it a repository and a task, and get a pull request. Design: [docs/SPEC.md](
 
 ## Status
 
-Done: tickets 01 (core flow), 02 (real model, OpenAI-compatible), 03 (Docker Sandbox), 04 (real pull requests), 05 (testing rules), 06 (surviving crashes) and 07 (time limits and follow-ups) 08 (queue) 09 (web app: submit and watch) and 10 (stop and messages).
+Done: tickets 01 (core flow), 02 (real model, OpenAI-compatible), 03 (Docker Sandbox), 04 (real pull requests), 05 (testing rules), 06 (surviving crashes) and 07 (time limits and follow-ups) 08 (queue) 09 (web app: submit and watch) 10 (stop and messages) and 11 (choose a provider).
 
 ## Run
 
@@ -68,6 +68,10 @@ tailscale serve --bg 8080
 The app listens on this machine only; `tailscale serve` puts it on your tailnet and adds the `Tailscale-User-Login` header, which is the only identity there is (no app password). Never expose the port any other way: anyone who can reach it directly could claim to be anyone. Teammates open the page, submit `owner/name` plus a request, and watch the steps; anyone on the tailnet may watch any Task, but only its creator can continue it or send a follow-up. Only GitHub repositories can be submitted there (a path on this machine could be read out through the Sandbox).
 
 Stop ends a queued or working Task before its next step (a model call or command already under way finishes first); it ends as `stopped`, with no pull request. A message is read before the next step: calls the agent had not yet run are skipped, and it answers with the message in view. Both are for the Task's creator only.
+
+## Providers and keys
+
+In the web app each person adds their own Providers (a name, Anthropic or OpenAI-compatible format, a model, an optional base URL and a key) and picks one for each Task. Keys are stored encrypted (Fernet) with a master key in `<db>.key` beside the database (mode 600), or in `CLOUD_AGENT_MASTER_KEY`; they are never listed, logged or given to a Sandbox. Keep that file out of any backup of the database, or the encryption protects nothing. A Task paused by a bad key or an empty balance can switch to another of its creator's Providers, then continue.
 
 ## Queue
 

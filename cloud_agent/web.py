@@ -63,6 +63,8 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo):
                 return self.send(200, (_STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
             if url.path == "/app.js":
                 return self.send(200, (_STATIC / "app.js").read_bytes(), "text/javascript; charset=utf-8")
+            if parts == ["api", "providers"]:
+                return self.send(200, service.providers.names(person) if service.providers else [])
             if parts[:2] == ["api", "tasks"] and len(parts) == 2:
                 return self.send(200, service.tasks())
             if parts[:2] == ["api", "tasks"] and len(parts) in (3, 4):
@@ -95,13 +97,33 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo):
                 return self.send(400, {"error": "send a JSON object"})
             parts = self.path.strip("/").split("/")
             try:
+                if parts == ["api", "providers"] and service.providers:
+                    try:
+                        service.providers.add(
+                            person, *(_words(body.get(k)) for k in ("name", "format", "model", "key")),
+                            base_url=_words(body.get("base_url", "")))
+                    except ValueError as error:
+                        return self.send(400, {"error": str(error)})
+                    return self.send(201, service.providers.names(person))
+                if parts[:2] == ["api", "providers"] and len(parts) == 4 and parts[3] == "remove" \
+                        and service.providers:
+                    service.providers.remove(person, urllib.parse.unquote(parts[2]))
+                    return self.send(200, service.providers.names(person))
                 if parts == ["api", "tasks"]:
                     repo, request = body.get("repo"), body.get("request")
                     if not (isinstance(repo, str) and isinstance(request, str) and request.strip()
                             and repo.strip() and repo_ok(repo.strip())):
                         return self.send(400, {"error": "give a GitHub repository as owner/name and a request"})
-                    return self.send(201, {"id": service.submit(repo.strip(), request, wait=False, creator=person)})
-                if parts[:2] == ["api", "tasks"] and len(parts) == 4 and parts[3] in ("follow-up", "resume", "stop", "message"):
+                    named = body.get("provider")
+                    if service.providers and not isinstance(named, str):
+                        return self.send(400, {"error": "choose one of your Providers"})
+                    try:
+                        return self.send(201, {"id": service.submit(repo.strip(), request, wait=False,
+                                                                    creator=person, provider=named)})
+                    except ValueError as error:
+                        return self.send(400, {"error": str(error)})
+                if parts[:2] == ["api", "tasks"] and len(parts) == 4 and parts[3] in ("follow-up", "resume", "stop", "message",
+                                                                              "switch-provider"):
                     task = service.task(parts[2])
                     if task["creator"] != person:
                         return self.send(403, {"error": "only the person who created a Task can control it"})
@@ -109,6 +131,8 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo):
                         service.stop(parts[2])
                     elif parts[3] == "message":
                         service.message(parts[2], _words(body.get("text")))
+                    elif parts[3] == "switch-provider":
+                        service.switch_provider(parts[2], _words(body.get("name")))
                     elif parts[3] == "resume":
                         service.resume(parts[2], wait=False)
                     else:

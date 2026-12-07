@@ -16,19 +16,46 @@ const call = async (method, path, body) => {
 const show = (text) => app.append(el("p", {className: "error"}, text));
 let timer;
 
+const choose = (providers) => el("select", {}, ...providers.map((p) => el("option", {value: p.name, textContent: `${p.name} (${p.model})`})));
+
+async function settings(box, refresh) {
+  const mine = await call("GET", "/api/providers");
+  const field = (placeholder, type = "text") => el("input", {type, placeholder});
+  const name = field("name"), model = field("model"), key = field("API key", "password"), url = field("base URL (optional)");
+  const format = el("select", {}, el("option", {value: "anthropic", textContent: "Anthropic"}),
+    el("option", {value: "openai", textContent: "OpenAI-compatible"}));
+  const error = el("p", {className: "error"});
+  const save = el("button", {textContent: "Save provider", onclick: async () => {
+    try {
+      await call("POST", "/api/providers", {name: name.value, format: format.value, model: model.value, key: key.value, base_url: url.value});
+      key.value = ""; await refresh();
+    } catch (e) { error.textContent = e.message; }
+  }});
+  box.replaceChildren(el("h2", {}, "Your providers"),
+    ...mine.map((p) => el("p", {}, `${p.name}: ${p.format}, ${p.model} `,
+      el("button", {textContent: "Remove", onclick: async () => { await call("POST", `/api/providers/${encodeURIComponent(p.name)}/remove`, {}); await refresh(); }}))),
+    name, format, model, key, url, save, error);
+  return mine;
+}
+
 async function home() {
   const repo = el("input", {type: "text", placeholder: "owner/name"});
   const request = el("textarea", {rows: 4, placeholder: "What should the agent do?"});
   const error = el("p", {className: "error"});
   const list = el("div");
   const send = el("button", {textContent: "Start"});
+  const box = el("div");
+  let picker = el("select");
+  const reload = async () => { const mine = await settings(box, reload); picker = choose(mine); form.replaceChildren(repo, request, picker, send, error); };
+  const form = el("div");
   send.onclick = async () => {
     try {
-      const {id} = await call("POST", "/api/tasks", {repo: repo.value, request: request.value});
+      const {id} = await call("POST", "/api/tasks", {repo: repo.value, request: request.value, provider: picker.value});
       location.href = "/tasks/" + id;
     } catch (e) { error.textContent = e.message; }
   };
-  app.replaceChildren(repo, request, send, error, el("h2", {}, "Tasks"), list);
+  app.replaceChildren(form, el("h2", {}, "Tasks"), list, box);
+  await reload();
   const refresh = async () => {
     const tasks = (await call("GET", "/api/tasks")).reverse();
     list.replaceChildren(...tasks.map((t) => el("a", {className: "task", href: "/tasks/" + t.id},
@@ -60,7 +87,13 @@ async function one(id) {
         controls.append(el("button", {textContent: "Stop", onclick: () => act("stop")}), text,
           el("button", {textContent: "Send message", onclick: async () => { if (await act("message", {text: text.value})) text.value = ""; }}));
       }
-      if (task.status === "paused") controls.append(el("button", {textContent: "Continue", onclick: () => act("resume")}));
+      if (task.status === "paused") {
+        const pick = choose(await call("GET", "/api/providers"));
+        pick.value = task.provider || pick.value;
+        controls.append(pick, el("button", {textContent: "Switch provider and continue", onclick: async () => {
+          if (await act("switch-provider", {name: pick.value})) await act("resume");
+        }}), el("button", {textContent: "Continue", onclick: () => act("resume")}));
+      }
       if (task.pull_request && !["queued", "running", "paused"].includes(task.status)) {
         const message = el("textarea", {rows: 3, placeholder: "More work on this pull request"});
         controls.append(message, el("button", {textContent: "Send", onclick: () => act("follow-up", {message: message.value})}));

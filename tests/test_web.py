@@ -91,6 +91,58 @@ class WebTest(unittest.TestCase):
         for action, body in (("stop", {}), ("message", {"text": "hi"})):
             self.assertEqual(self.ask("POST", f"/api/tasks/{task_id}/{action}", body)[0], 409)
 
+    def providers(self, *replies):
+        from cloud_agent.providers import ProviderStore
+        from cloud_agent.loop import NeedsPerson
+        made = []
+
+        def make(format, model, key, base_url):
+            made.append(key)
+            return ScriptedProvider([NeedsPerson("the Provider answered 401")] if key == "bad"
+                                    else [base.NO_TESTS, *replies])
+        store = ProviderStore(self.tmp / "events.db", make=make)
+        service = TaskService(self.tmp / "events.db", None, LocalSandbox, self.github, providers=store)
+        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda repo: True)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.addCleanup(lambda: time.sleep(0.3))
+        return made
+
+    def add_provider(self, name, key, user="alice@example.test"):
+        return self.ask("POST", "/api/providers", {"name": name, "format": "anthropic", "model": "m", "key": key,
+                                                   "base_url": ""}, user)
+
+    def test_people_add_their_own_providers_and_keys_are_never_shown(self):
+        self.providers()
+        status, listed, _ = self.add_provider("mine", "secret-key-1")
+        self.assertEqual(status, 201)
+        self.assertNotIn("secret-key-1", json.dumps(listed))
+        self.assertEqual([p["name"] for p in self.ask("GET", "/api/providers")[1]], ["mine"])
+        self.assertEqual(self.ask("GET", "/api/providers", user="bob@example.test")[1], [])
+        self.assertEqual(self.ask("POST", "/api/providers", {"name": "x"})[0], 400)
+        self.assertEqual(self.ask("POST", "/api/providers/mine/remove", {}, "bob@example.test")[0], 200)
+        self.assertEqual(len(self.ask("GET", "/api/providers")[1]), 1)  # bob removed none of alice's
+        self.ask("POST", "/api/providers/mine/remove", {})
+        self.assertEqual(self.ask("GET", "/api/providers")[1], [])
+
+    def test_a_task_needs_one_of_the_creators_providers_and_a_paused_one_can_switch(self):
+        self.providers(WRITE, base.say("Done."))
+        self.add_provider("broken", "bad")
+        self.add_provider("good", "good-key")
+        sent = {"repo": str(self.repo), "request": "Greet"}
+        self.assertEqual(self.ask("POST", "/api/tasks", sent)[0], 400)  # none chosen
+        self.assertEqual(self.ask("POST", "/api/tasks", {**sent, "provider": "good"}, "bob@example.test")[0], 400)
+        status, answer, _ = self.ask("POST", "/api/tasks", {**sent, "provider": "broken"})
+        task_id = answer["id"]
+        self.until(task_id, "paused")
+        self.assertEqual(self.ask("POST", f"/api/tasks/{task_id}/switch-provider", {"name": "good"},
+                                  "bob@example.test")[0], 403)
+        self.assertEqual(self.ask("POST", f"/api/tasks/{task_id}/switch-provider", {"name": "nope"})[0], 409)
+        self.assertEqual(self.ask("POST", f"/api/tasks/{task_id}/switch-provider", {"name": "good"})[0], 202)
+        self.assertEqual(self.ask("POST", f"/api/tasks/{task_id}/resume", {})[0], 202)
+        self.assertEqual(self.until(task_id, "pull_request_opened")["provider"], "good")
+
     def test_unknown_tasks_and_bad_requests_are_refused(self):
         self.start()
         self.assertEqual(self.ask("GET", "/api/tasks/nope")[0], 404)
