@@ -97,6 +97,8 @@ class TaskService:
             if event["type"] == "provider_switched":
                 name = event["name"]
         if name is None:
+            if self.provider is None:
+                raise loop.NeedsPerson("this Task has no Provider: switch to one of yours")
             return self.provider
         try:
             return self.providers.build(events[0]["creator"], name)

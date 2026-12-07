@@ -132,7 +132,10 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo):
                     elif parts[3] == "message":
                         service.message(parts[2], _words(body.get("text")))
                     elif parts[3] == "switch-provider":
-                        service.switch_provider(parts[2], _words(body.get("name")))
+                        name = _words(body.get("name"))
+                        if not (service.providers and any(p["name"] == name for p in service.providers.names(person))):
+                            return self.send(400, {"error": "choose one of your Providers"})
+                        service.switch_provider(parts[2], name)
                     elif parts[3] == "resume":
                         service.resume(parts[2], wait=False)
                     else:
@@ -142,6 +145,8 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo):
                 return self.send(404, {"error": "no such Task"})
             except ValueError as error:
                 return self.send(409, {"error": str(error)})
+            except Exception:  # the thread must answer, and details stay out of the reply
+                return self.send(500, {"error": "that could not be done"})
             self.send(404, {"error": "not found"})
 
     return ThreadingHTTPServer((host, port), Handler)

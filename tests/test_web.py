@@ -138,7 +138,7 @@ class WebTest(unittest.TestCase):
         self.until(task_id, "paused")
         self.assertEqual(self.ask("POST", f"/api/tasks/{task_id}/switch-provider", {"name": "good"},
                                   "bob@example.test")[0], 403)
-        self.assertEqual(self.ask("POST", f"/api/tasks/{task_id}/switch-provider", {"name": "nope"})[0], 409)
+        self.assertEqual(self.ask("POST", f"/api/tasks/{task_id}/switch-provider", {"name": "nope"})[0], 400)
         self.assertEqual(self.ask("POST", f"/api/tasks/{task_id}/switch-provider", {"name": "good"})[0], 202)
         self.assertEqual(self.ask("POST", f"/api/tasks/{task_id}/resume", {})[0], 202)
         self.assertEqual(self.until(task_id, "pull_request_opened")["provider"], "good")

@@ -4,9 +4,12 @@ The key is encrypted with a master key kept in a file beside the database (or in
 CLOUD_AGENT_MASTER_KEY), so a copy of the database alone reveals nothing. Keep that file out of backups
 of the database if you want that to stay true. Keys are never listed, logged or given to a Sandbox.
 """
+import ipaddress
 import os
 import re
 import sqlite3
+import tempfile
+import urllib.parse
 from contextlib import closing
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -24,17 +27,36 @@ def _make(format, model, key, base_url):
 
 
 def _master(path):
-    if os.environ.get("CLOUD_AGENT_MASTER_KEY"):
-        return os.environ["CLOUD_AGENT_MASTER_KEY"].encode()
+    if os.environ.get("CLOUD_AGENT_MASTER_KEY", "").strip():
+        return os.environ["CLOUD_AGENT_MASTER_KEY"].strip().encode()
+    key_file = f"{path}.key"
+    if not os.path.exists(key_file):
+        # written whole under a temporary name, then linked into place: no one ever sees half a key
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(os.path.abspath(key_file)), delete=False) as temporary:
+            os.chmod(temporary.name, 0o600)
+            temporary.write(Fernet.generate_key())
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        try:
+            os.link(temporary.name, key_file)  # fails if another process got there first
+        except FileExistsError:
+            pass
+        finally:
+            os.remove(temporary.name)
+    with open(key_file, "rb") as existing:
+        return existing.read().strip()
+
+
+def _reaches_this_machine(base_url):
+    """Whether a base URL names this machine or a private network: a person must not aim the Host at those."""
+    host = (urllib.parse.urlsplit(base_url).hostname or "").lower()
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+        return True
     try:
-        file = os.open(f"{path}.key", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        with open(f"{path}.key", "rb") as existing:
-            return existing.read().strip()
-    key = Fernet.generate_key()
-    with os.fdopen(file, "wb") as created:
-        created.write(key)
-    return key
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False  # shortcut: a name that resolves to a private address gets through; resolve it when that matters
+    return not address.is_global
 
 
 class ProviderStore:
@@ -51,6 +73,8 @@ class ProviderStore:
     def add(self, owner, name, format, model, key, base_url=""):
         if not _NAME.fullmatch(name) or format not in FORMATS or not model.strip() or not key.strip():
             raise ValueError("give a name, a format (openai or anthropic), a model and a key")
+        if base_url.strip() and _reaches_this_machine(base_url):
+            raise ValueError("the base URL must be a server on the internet, not this machine or a private network")
         self.make(format, model.strip(), key, base_url.strip())  # refuses what could not be used
         self._execute("INSERT OR REPLACE INTO providers VALUES (?, ?, ?, ?, ?, ?)",
                       (owner, name, format, model.strip(), base_url.strip(), self._fernet.encrypt(key.strip().encode())))
