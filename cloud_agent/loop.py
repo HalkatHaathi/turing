@@ -1,6 +1,7 @@
 """The Agent loop: model calls and tool use, with the Event log as its only memory."""
 import time
 
+from .changes import summarize
 from .risky import DEFAULTS, needs_approval
 
 # how long a Risky command waits for its approval before the Task pauses (the request stays pending)
@@ -25,7 +26,11 @@ HAND_OFF = ("The time for this Sandbox is nearly up. Without calling any tool, r
             "for whoever continues: what is done, what remains, and anything learned that would otherwise be lost.")
 DROPPED = ("Changes saved from earlier could not be applied to the branch as it is now: they may already be on "
            "it, or conflict with it. Check what it holds.")
+BROWSER_TAKEN = "not run: the person has taken over the browser; carry on with something else and try again later"
+# only the newest screenshots go back to the model: older ones only cost
+KEEP_IMAGES = 3
 MESSAGE = "A message from the person who gave you the task: "
+REJECTED = "The person rejected your change to {path}. It was reverted and the tests rerun: {result}"
 FOLLOW_UP = "A follow-up on your pull request; a new Sandbox holds its branch:\n"
 RESTORED = ("The work was interrupted and continues in a new Sandbox. Your file changes were restored; "
             "anything installed or running was not, nor were commits or stashes made there "
@@ -68,6 +73,11 @@ TOOLS = [
     _tool("run_command", "Run a shell command in the repository.", "command"),
     _tool("declare_tests", "Name the command that runs the tests; it is run now as the baseline.", "command"),
     _tool("require_passing", "Name an already failing test that this task must make pass.", "test"),
+    _tool("browser_open", "Open a web page in the browser that the person can watch.", "url"),
+    _tool("browser_click", "Click at x, y (pixels in the latest screenshot) in the browser.", "x", "y"),
+    _tool("browser_type", "Type text into the focused field of the browser.", "text"),
+    _tool("browser_screenshot", "See the browser's page: a picture, or its text if you cannot see pictures."),
+    _tool("browser_text", "Read the text of the browser's page."),
     _tool("write_check_test", "Create a temporary test file and the command that runs it.",
           "path", "content", "command"),
 ]
@@ -112,24 +122,29 @@ def run(task_id, log, provider, sandbox, testing, resumed=False, check_time=lamb
 
 
 def _run(task_id, log, provider, sandbox, testing, resumed, check_time, risky):
+    images = bool(getattr(provider, "images", False))
     reply = _unhandled(log.read(task_id))
     if reply and reply["tool_calls"]:
-        _take_up(task_id, log, sandbox, testing, reply, check_time, risky)
+        _take_up(task_id, log, sandbox, testing, reply, check_time, risky, images)
         reply = None
     if resumed:
         log.append(task_id, "restored")
     while True:
         if reply is None:
+            _apply_rejects(task_id, log, testing)
             check_time()
             reply = _ask(task_id, log, provider)
         if not reply["tool_calls"] and _unread(log.read(task_id)):
             reply = None  # words from the person came while this was written: they are read first
             continue
+        if not reply["tool_calls"] and pending_rejects(log.read(task_id)):
+            reply = None  # edits the person rejected are undone before the work is judged
+            continue
         if not reply["tool_calls"]:
             check_time()  # the tests may take long
             problem = testing.verify(reply["text"])
             if problem is None:
-                if _unread(log.read(task_id)):  # sent during the tests
+                if _unread(log.read(task_id)) or pending_rejects(log.read(task_id)):  # sent during the tests
                     reply = None
                     continue
                 return reply["text"]
@@ -142,8 +157,28 @@ def _run(task_id, log, provider, sandbox, testing, resumed, check_time, risky):
                 log.append(task_id, "tool_result", id=call["id"],
                            output="not run: the person sent a message first, which you will now see")
                 continue
-            _step(task_id, log, sandbox, testing, call, risky, check_time)
+            _step(task_id, log, sandbox, testing, call, risky, check_time, images)
         reply = None
+
+
+def reviewing(events):
+    modes = [event["mode"] for event in events if event["type"] == "mode"]
+    return bool(modes) and modes[-1] == "review"
+
+
+def pending_rejects(events):
+    """(position, event) of each rejection not yet carried out."""
+    done = {event["of"] for event in events if event["type"] == "reverted"}
+    return [(i, event) for i, event in enumerate(events)
+            if event["type"] == "review" and event["decision"] == "reject" and i not in done]
+
+
+def _apply_rejects(task_id, log, testing):
+    for position, event in pending_rejects(log.read(task_id)):
+        testing.revert(event["path"])
+        result = testing.rerun()
+        shown = {} if result is None else {"exit_code": result[0], "output": result[1][-2000:]}
+        log.append(task_id, "reverted", of=position, path=event["path"], **shown)
 
 
 def _ask(task_id, log, provider):
@@ -215,7 +250,7 @@ def _since_last_reply(events):
     return events[max(i for i, event in enumerate(events) if event["type"] == "reply"):]
 
 
-def _take_up(task_id, log, sandbox, testing, reply, check_time, risky):
+def _take_up(task_id, log, sandbox, testing, reply, check_time, risky, images=False):
     """Answer the calls an earlier attempt left open, without blindly running a command twice."""
     since = _since_last_reply(log.read(task_id))
     started = {e["id"] for e in since if e["type"] == "tool_started"}
@@ -224,7 +259,7 @@ def _take_up(task_id, log, sandbox, testing, reply, check_time, risky):
         if interrupted:
             log.append(task_id, "tool_result", id=call["id"],
                        output="not run: an earlier command was interrupted")
-        elif call["id"] in started and call["name"] == "run_command":
+        elif call["id"] in started and call["name"] in ("run_command", "browser_click", "browser_type"):
             interrupted = True
             log.append(task_id, "tool_result", id=call["id"], interrupted=True,
                        output="interrupted: this command was running when the work stopped, so it may have "
@@ -236,7 +271,7 @@ def _take_up(task_id, log, sandbox, testing, reply, check_time, risky):
                        output="not run: the person sent a message first, which you will now see")
         else:  # never started, or safe to repeat
             check_time()
-            _step(task_id, log, sandbox, testing, call, risky, check_time)
+            _step(task_id, log, sandbox, testing, call, risky, check_time, images)
 
 
 def _gate(task_id, log, sandbox, testing, call, risky, check_time):
@@ -262,21 +297,54 @@ def _gate(task_id, log, sandbox, testing, call, risky, check_time):
         time.sleep(APPROVAL_POLL)
 
 
-def _step(task_id, log, sandbox, testing, call, risky, check_time):
+def _step(task_id, log, sandbox, testing, call, risky, check_time, images=False):
     refused = _gate(task_id, log, sandbox, testing, call, risky, check_time)
     if refused is not None:
         log.append(task_id, "tool_result", id=call["id"], output=refused)
         return
     log.append(task_id, "tool_started", id=call["id"])
-    output = _cut(_use(sandbox, testing, call))
+    picture = None
+    if call.get("name", "").startswith("browser_"):
+        output, picture = _browse(log.read(task_id), sandbox, call, images)
+        output = _cut(output)
+    else:
+        output = _cut(_use(sandbox, testing, call))
     if call.get("name") != "read_file":
         try:
+            before = testing.saved
             testing.checkpoint()  # before the result: a step recorded as done has its changes saved
+            if testing.saved != before and reviewing(log.read(task_id)):
+                by = "write_file" if call["name"] in ("write_file", "write_check_test") else "command"
+                files = [{**f, "by": by} for f in summarize(before, testing.saved)]
+                if files:
+                    log.append(task_id, "change", id=call["id"], files=files)
         except Interrupted:
             raise
         except Exception as error:  # often the agent's own doing, which it can then undo
             output += f"\nwarning: your changes could not be saved, undo what prevents it: {error}"
-    log.append(task_id, "tool_result", id=call["id"], output=output)
+    log.append(task_id, "tool_result", id=call["id"], output=output, **({"image": picture} if picture else {}))
+
+
+def has_browser(events):
+    """Who has the browser: "person" while its creator holds it, "agent" once it has been used, else None."""
+    used = any(call["name"].startswith("browser_") for e in events if e["type"] == "reply" for call in e["tool_calls"])
+    taken = [e["type"] for e in events if e["type"] in ("browser_taken", "browser_returned")]
+    return "person" if taken and taken[-1] == "browser_taken" else "agent" if used else None
+
+
+def _browse(events, sandbox, call, images):
+    """(what to tell the agent, a picture or None) for a browser tool."""
+    if has_browser(events) == "person":
+        return BROWSER_TAKEN, None
+    action = call["name"].removeprefix("browser_")
+    try:
+        if action == "screenshot" and not images:
+            return sandbox.browser("text", {})[0], None  # a model that cannot see pictures reads the page
+        return sandbox.browser(action, call.get("input", {}))
+    except SandboxLost:
+        raise
+    except Exception as error:
+        return f"error: {type(error).__name__}: {error}", None
 
 
 def _cut(output):
@@ -326,6 +394,10 @@ def _messages(events):
             messages.append({"role": "user", "text": DROPPED})
         elif event["type"] == "feedback":
             messages.append({"role": "user", "text": f"Not done yet. {event['text']}"})
+        elif event["type"] == "reverted":
+            result = (f"exit code {event['exit_code']}\n{event['output']}" if "exit_code" in event
+                      else "this repository has no tests")
+            messages.append({"role": "user", "text": REJECTED.format(path=event["path"], result=result)})
         elif event["type"] == "reply":
             # the messages the reply was written with come before it; later ones come after
             seen = held[:max(0, event.get("read", sent) - (sent - len(held)))]
@@ -333,12 +405,16 @@ def _messages(events):
             messages += [{"role": "user", "text": MESSAGE + text} for text in seen]
             messages.append({"role": "assistant", "text": event["text"], "tool_calls": event["tool_calls"]})
         elif event["type"] == "tool_result":
-            messages.append({"role": "tool", "id": event["id"], "output": event["output"]})
+            messages.append({"role": "tool", "id": event["id"], "output": event["output"],
+                             **({"image": event["image"]} if event.get("image") else {})})
         elif event["type"] == "message":
             held.append(event["text"])
             sent += 1
         elif event["type"] == "finished":
             held = []  # sent as the work ended: not for whatever work comes next
+    for old in [m for m in messages if m.get("image")][:-KEEP_IMAGES]:
+        del old["image"]
+        old["output"] += " [an earlier screenshot is left out]"
     if held and not _answers_owed(messages):
         messages += [{"role": "user", "text": MESSAGE + text} for text in held]
     return messages

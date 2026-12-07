@@ -1,5 +1,7 @@
 """The same Task service, with the real Docker Sandbox. Skipped unless Docker and the image are ready."""
+import base64
 import functools
+import http.client
 import http.server
 import subprocess
 import sys
@@ -117,6 +119,40 @@ class DockerSandboxTest(unittest.TestCase):
             for command in ("sleep 1; curl -sSf -m 5 -o /dev/null http://localhost:8000/",
                             "curl -sSf -m 20 -o /dev/null https://pypi.org/simple/six/"):
                 self.assertEqual(sandbox.run(command, workdir="/tmp"), (0, ""), command)
+
+    def test_the_editor_listens_on_the_host_only_and_needs_the_hosts_secret(self):
+        with DockerSandbox() as sandbox:
+            published = subprocess.run(["docker", "port", sandbox.name], capture_output=True, text=True).stdout
+            self.assertTrue(published.strip() and all(line.split(" -> ")[1].startswith("127.0.0.1:")
+                                                      for line in published.splitlines()), published)
+            port, headers = sandbox.editor()
+            def get(path, headers):
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+                connection.request("GET", path, headers=headers)
+                answer = connection.getresponse()
+                return answer.status, answer.getheader("Location") or ""
+
+            status, where = get("/", {})
+            self.assertEqual(status, 302)
+            self.assertIn("login", where)  # no way in without the secret
+            self.assertEqual(get("/?folder=/workspace/repo", headers)[0], 200)
+            self.assertNotEqual(sandbox.run("iptables -S OUTPUT", workdir="/tmp")[0], 0)  # still cannot change rules
+
+    def test_the_browser_can_be_driven_and_watched_from_the_host_only(self):
+        with DockerSandbox() as sandbox:
+            page = "data:text/html,<title>Hi</title><button onclick=\"document.title='Clicked'\" style=\"position:fixed;left:0;top:0;width:300px;height:300px\">go</button>"
+            self.assertIn("Hi", sandbox.browser("open", {"url": page})[0])
+            sandbox.browser("click", {"x": "50", "y": "50"})
+            self.assertIn("Clicked", sandbox.browser("text", {})[0])
+            text, image = sandbox.browser("screenshot", {})
+            self.assertTrue(base64.b64decode(image).startswith(b"\xff\xd8"))  # a JPEG
+            port, headers, query = sandbox.viewer()
+            self.assertRegex(query, r"^password=[A-Za-z0-9]{8}$")
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+            connection.request("GET", "/vnc.html")
+            self.assertEqual(connection.getresponse().status, 200)
+            published = subprocess.run(["docker", "port", sandbox.name], capture_output=True, text=True).stdout
+            self.assertTrue(all(line.split(" -> ")[1].startswith("127.0.0.1:") for line in published.splitlines()))
 
     def test_the_agent_cannot_remove_the_block(self):
         with DockerSandbox() as sandbox:

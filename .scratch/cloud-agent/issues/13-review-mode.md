@@ -4,8 +4,8 @@
 
 **Blocked by:** 05, 10
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Diffs show a Change summary; the mode can switch mid-Task
-- [ ] Reject reverts and reruns tests; command-changed files can be reverted
-- [ ] Unreviewed edits stay and are listed in the pull request
+- [x] Diffs show a Change summary; the mode can switch mid-Task
+- [x] Reject reverts and reruns tests; command-changed files can be reverted
+- [x] Unreviewed edits stay and are listed in the pull request

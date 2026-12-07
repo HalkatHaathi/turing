@@ -1,6 +1,14 @@
 """The real Sandbox: a Docker container on the Host, with nothing of the Host mounted into it."""
 import hashlib
+import http.client
+import json
 import os
+import re
+import secrets
+import shlex
+import string
+import threading
+import time
 import subprocess
 import sys
 import uuid
@@ -15,7 +23,63 @@ RUN ln -s /usr/bin/python3 /usr/local/bin/python
 ENV PIP_BREAK_SYSTEM_PACKAGES=1
 RUN apt-get update && apt-get install -y --no-install-recommends iptables && rm -rf /var/lib/apt/lists/*
 ENV PYTHONDONTWRITEBYTECODE=1
+# the editor (VS Code in a browser): Coder's release, pinned and checked against the digest GitHub lists for it
+ENV CODE_SERVER=4.149.0
+RUN arch=$(dpkg --print-architecture) \\
+    && case "$arch" in amd64) sum=2a6afc1696d11214b03ac6114e7a46e87d6454efb022f9d5bee4d1fd10e510c1;; \\
+       arm64) sum=f9b22c68c3a6a4ecacd06ff6ad800f2913af33c6c87dfa5715f0b54fedbc7067;; esac \\
+    && curl -fsSL -o /tmp/cs.tgz https://github.com/coder/code-server/releases/download/v$CODE_SERVER/code-server-$CODE_SERVER-linux-$arch.tar.gz \\
+    && echo "$sum  /tmp/cs.tgz" | sha256sum -c - \\
+    && mkdir -p /usr/local/lib/code-server && tar -xzf /tmp/cs.tgz -C /usr/local/lib/code-server --strip-components=1 \\
+    && ln -s /usr/local/lib/code-server/bin/code-server /usr/local/bin/code-server && rm /tmp/cs.tgz
+# the agent's browser, which people can watch: a screen, a VNC server for it and a web view of that
+RUN apt-get update && apt-get install -y --no-install-recommends chromium xvfb x11vnc novnc websockify \\
+    && rm -rf /var/lib/apt/lists/*
 """
+EDITOR_PORT = 8080
+VIEWER_PORT = 6080
+# starts the screen, the browser (driven over its debugging port, on this Sandbox only), and the view of it
+_BROWSER_START = (
+    "Xvfb :99 -screen 0 1280x800x24 & sleep 1; "
+    "DISPLAY=:99 chromium --no-sandbox --disable-gpu --no-first-run --remote-debugging-port=9222 "
+    "--window-size=1280,800 --user-data-dir=/tmp/chrome about:blank & "
+    'x11vnc -display :99 -rfbport 5900 -localhost -forever -shared -quiet -passwd "$VNC_PW" & '
+    f"websockify --web /usr/share/novnc {VIEWER_PORT} localhost:5900 & wait")
+# drives the browser over the Chrome DevTools protocol, with what Node itself provides
+_BROWSER_JS = r"""
+const [action, raw] = process.argv.slice(2);
+const args = JSON.parse(raw || "{}");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+(async () => {
+  const page = (await (await fetch("http://127.0.0.1:9222/json")).json()).find((t) => t.type === "page");
+  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = no; });
+  let n = 0; const waiting = new Map(); const seen = [];
+  ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && waiting.has(d.id)) { waiting.get(d.id)(d); waiting.delete(d.id); } else seen.push(d.method); };
+  const send = (method, params = {}) => new Promise((r) => { const id = ++n; waiting.set(id, r); ws.send(JSON.stringify({ id, method, params })); });
+  const value = async (expression) => (await send("Runtime.evaluate", { expression, returnByValue: true })).result.result.value;
+  let text = "", image = null;
+  if (action === "open") {
+    await send("Page.enable"); await send("Page.navigate", { url: args.url });
+    for (let i = 0; i < 200 && !seen.includes("Page.loadEventFired"); i++) await sleep(100);
+    text = `opened ${args.url}: ${await value("document.title")}`;
+  } else if (action === "click") {
+    for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x: +args.x, y: +args.y, button: "left", clickCount: 1 });
+    text = `clicked ${args.x}, ${args.y}`;
+  } else if (action === "type") {
+    await send("Input.insertText", { text: String(args.text).replace(/\n$/, "") });
+    if (String(args.text).endsWith("\n")) for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+    text = "typed";
+  } else if (action === "screenshot") {
+    image = (await send("Page.captureScreenshot", { format: "jpeg", quality: 60 })).result.data;
+    text = "screenshot of the page; click positions are pixels in this picture";
+  } else if (action === "text") {
+    text = String(await value("document.title + '\\n' + document.body.innerText")).slice(0, 8000);
+  } else text = "error: unknown browser action " + action;
+  console.log(JSON.stringify({ text, image })); process.exit(0);
+})().catch((e) => { console.log(JSON.stringify({ text: "error: " + e.message })); process.exit(1); });
+"""
+EDITOR_WAIT = 90
 # private, link-local, shared (Tailscale) and other non-internet ranges: the Host and its networks
 BLOCKED = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
            "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4")
@@ -57,6 +121,7 @@ class DockerSandbox:
             _check(_docker(
                 "run", "--detach", "--rm", "--init", "--name", self.name, "--workdir", ROOT,
                 "--label", f"{OWNER}={os.getpid()}",
+                "--publish", f"127.0.0.1::{EDITOR_PORT}", "--publish", f"127.0.0.1::{VIEWER_PORT}",  # Host only
                 "--cpus", CPUS, "--memory", MEMORY, "--pids-limit", "1024",
                 "--cap-drop", "ALL", *[f"--cap-add={c}" for c in CAPABILITIES],
                 "--security-opt", "no-new-privileges",
@@ -81,6 +146,77 @@ class DockerSandbox:
             problem = error
         if problem:
             print(f"could not remove container {self.name}: {problem}", file=sys.stderr)
+
+    def editor(self):
+        """Start the editor; return (its port on the Host, the headers that get a request admitted).
+
+        It asks for a password that only the Host knows and signs in once itself, so that the creator
+        never sees a login and nothing else on this machine can use the port.
+        """
+        if not hasattr(self, "_secret"):  # a second try only signs in again: one editor per Sandbox
+            self._secret = secrets.token_urlsafe(24)
+            # the value goes by the environment, not the command line, where `ps` would show it
+            self._checked(_docker(
+                "exec", "--detach", "--env", "PASSWORD", self.name, "code-server",
+                "--bind-addr", f"0.0.0.0:{EDITOR_PORT}", "--auth", "password", "--disable-telemetry",
+                "--disable-update-check", "--disable-proxy", ROOT, env={**os.environ, "PASSWORD": self._secret}))
+        secret = self._secret
+        shown = self._checked(_docker("port", self.name, f"{EDITOR_PORT}/tcp")).stdout.decode()
+        found = re.search(r"127\.0\.0\.1:(\d+)", shown)
+        if not found:
+            raise RuntimeError("the editor's port is not published on this machine only")
+        port = int(found.group(1))
+        deadline = time.monotonic() + EDITOR_WAIT
+        while True:
+            try:
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                connection.request("POST", "/login", f"password={secret}",
+                                   {"Content-Type": "application/x-www-form-urlencoded"})
+                cookies = [v for k, v in connection.getresponse().getheaders() if k.lower() == "set-cookie"]
+                connection.close()
+                if cookies:
+                    return port, {"Cookie": cookies[0].split(";")[0]}
+            except (OSError, http.client.HTTPException):
+                pass
+            if time.monotonic() > deadline:
+                raise RuntimeError("the editor did not start")
+            time.sleep(1)
+
+    def browser(self, action, args):
+        """Do one thing in the agent's browser: (what happened, a picture as base64 or None)."""
+        self._start_browser()
+        _, output = self.run(f"node /opt/browser.js {shlex.quote(action)} {shlex.quote(json.dumps(args))}",
+                             workdir="/tmp", timeout=60)
+        try:
+            answer = json.loads(output.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise RuntimeError(f"the browser answered with something else: {output[-300:]}") from None
+        return answer["text"], answer.get("image")
+
+    def viewer(self):
+        """(port on the Host, headers, query) of the web view of the browser; its VNC password is the secret."""
+        self._start_browser()
+        shown = self._checked(_docker("port", self.name, f"{VIEWER_PORT}/tcp")).stdout.decode()
+        found = re.search(r"127\.0\.0\.1:(\d+)", shown)
+        if not found:
+            raise RuntimeError("the viewer's port is not published on this machine only")
+        return int(found.group(1)), {}, f"password={self._vnc}"
+
+    def _start_browser(self):
+        with self.__dict__.setdefault("_start_lock", threading.Lock()):  # the agent and the viewer may both ask
+            if hasattr(self, "_vnc"):
+                return
+            # the most a VNC password holds is eight characters
+            password = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(8))
+            self.write_file("/opt/browser.js", _BROWSER_JS)
+            self._checked(_docker("exec", "--detach", "--env", "VNC_PW", self.name, "sh", "-c", _BROWSER_START,
+                                  env={**os.environ, "VNC_PW": password}))
+            deadline = time.monotonic() + 60
+            while self.run("curl -sf http://127.0.0.1:9222/json/version", workdir="/tmp", timeout=10)[0]:
+                if time.monotonic() > deadline:  # not marked as started, so the next call starts it again
+                    raise RuntimeError("the browser did not start")
+                time.sleep(1)
+            self._vnc = password
 
     def upload(self, source):
         self._checked(_docker("cp", f"{source}/.", f"{self.name}:{ROOT}"))
@@ -147,8 +283,8 @@ def _running(pid):
     return True
 
 
-def _docker(*args, input=None, timeout=120):
-    return subprocess.run(["docker", *args], input=input, capture_output=True, timeout=timeout)
+def _docker(*args, input=None, timeout=120, env=None):
+    return subprocess.run(["docker", *args], input=input, capture_output=True, timeout=timeout, env=env)
 
 
 def _check(done):

@@ -47,7 +47,7 @@ def restore(sandbox, patch):
 
 def _diff(sandbox, base, index=None):
     # settings made in the Sandbox must not reshape the patch: without prefixes it applies to other files
-    return git(sandbox, "diff --cached --binary --no-ext-diff --no-textconv --no-color "
+    return git(sandbox, "-c core.quotepath=off diff --cached --no-renames --binary --no-ext-diff --no-textconv --no-color "
                         f"--src-prefix=a/ --dst-prefix=b/ -U3 --submodule=short {base}", index)
 
 

@@ -67,7 +67,25 @@ tailscale serve --bg 8080
 
 The app listens on this machine only; `tailscale serve` puts it on your tailnet and adds the `Tailscale-User-Login` header, which is the only identity there is (no app password). To try it on this machine without Tailscale, add `--dev-user NAME` (everyone is then that person: never use it with `tailscale serve`). Never expose the port any other way: anyone who can reach it directly could claim to be anyone. Teammates open the page, submit `owner/name` plus a request, and watch the steps; anyone on the tailnet may watch any Task, but only its creator can continue it or send a follow-up. Only GitHub repositories can be submitted there (a path on this machine could be read out through the Sandbox).
 
+The page is a Next.js + Tailwind app in `web/`, built to plain files in `cloud_agent/static/` (committed, so running needs only Python). After changing `web/`, run `cd web && npm run build`; for live editing, run the Python server on 8080 and `npm run dev` in `web/` (port 3000, proxies `/api`). Because Next.js puts small inline scripts in the page, the Content-Security-Policy allows inline scripts and styles from this origin; everything shown from the API is rendered as text.
+
 Stop ends a queued or working Task before its next step (a model call or command already under way finishes first); it ends as `stopped`, with no pull request. A message is read before the next step: calls the agent had not yet run are skipped, and it answers with the message in view. Both are for the Task's creator only.
+
+## Review mode
+
+Tick *Review mode* when starting a Task (or switch it on and off while the Task works). The agent never waits: after each step that changes files, the page lists the edited files with lines added and removed, and says whether a file was written by the agent or by a command it ran. *Reject* puts that one file back as it was before the agent began (or removes it, if new), reruns the tests and tells the agent the result; *Accept* marks it reviewed. Edits nobody accepted stay in the work and are listed under "Not reviewed" in the pull request.
+
+## Editor and terminal
+
+A Task's creator gets an **Open editor** button on the Task page: VS Code in the browser (code-server) with a terminal, working in the Task's own Sandbox, with no password to type. The Host passes the browser through at `/editor/<task>/`, only for the Task's creator, and signs in to the editor itself with a secret that only the Host holds. The editor's port is published on `127.0.0.1` only, so nothing else on the machine or network can use it without that secret, and the Sandbox's outbound network block is unchanged. The editor's own port-forwarding (`/proxy/...`) is switched off, because a web page served from the Sandbox would otherwise run on this site's address.
+
+In the web app a Sandbox now outlives its Task so that it can be edited: it is removed after 30 minutes without use (opening the editor counts as use), and in any case 90 minutes after it started. A follow-up or resume starts a fresh Sandbox. The editor and the app share an address, so someone who can already run code in the editor can act as its creator in the app; the creator is trusted with the editor.
+
+## Browser
+
+The agent has a real browser (Chromium) in its Sandbox, with tools to open a page, click at a position, type, take a screenshot and read the page's text. A model that can see pictures (the Anthropic format) gets screenshots; any other model gets the page's text in their place. Only the three newest screenshots go back to the model with each request.
+
+The Task page shows **Watch browser** to the Task's creator: a live view (noVNC) through the Host at `/browser/<task>/`, opened with a VNC password that only the Host knows and that the Host puts in the link for the creator. **Take over browser** makes the agent's browser tools answer "not run" until you hand it back; while you hold it, you can click and type in the view yourself. The view is read-only until you take over (open it again after taking over, which the button does for you). Screenshots are kept in the Task's Event log but are left out of what the web API streams. The VNC password is in the link, so it can appear in your browser history; it only has to keep other processes on this machine out. Chromium runs as root inside the Sandbox with its own sandbox off (as Docker requires without extra rights): the container's dropped capabilities and network block are what contain it. The view's port is published on `127.0.0.1` only, and the Sandbox's outbound block applies to the browser too: pages cannot reach the Host or your networks.
 
 ## Providers and keys
 

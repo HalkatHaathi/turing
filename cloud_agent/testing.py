@@ -97,6 +97,23 @@ class Testing:
             self.log.append(self.task_id, "checkpoint", patch=patch)
             self.saved = patch
 
+    def revert(self, path):
+        """Put one file back as it was before the agent began, or remove it if it is new."""
+        quoted = shlex.quote(path)
+        if self.sandbox.run(f"git cat-file -e {shlex.quote(f'{self.base}:{path}')}")[0]:
+            self.sandbox.run(f"rm -rf -- {quoted}")
+        else:
+            git(self.sandbox, f"--literal-pathspecs checkout {self.base} -- {quoted}")
+        self.checks.pop(posixpath.normpath(path), None)  # a rejected check test is gone: nothing to run
+        self.checkpoint()
+
+    def rerun(self):
+        """Run the tests on what the branch holds now: (exit code, output), or None without tests."""
+        if not self.command:
+            return None
+        git(self.sandbox, "add -A")
+        return self._run_staged(self.command)
+
     def use_repository_script(self):
         """A test script committed by the repository owner wins over anything the agent says."""
         if self.command is not None or self.sandbox.run(f"git cat-file -e {self.start}:{TEST_SCRIPT}")[0]:

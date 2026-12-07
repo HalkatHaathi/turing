@@ -69,7 +69,8 @@ def main():
             github.of(args.repo)
         service = TaskService(args.db, provider, new_sandbox, github, max_running=args.tasks_at_once,
                               providers=ProviderStore(args.db) if args.web else None,
-                              risky=RiskyList(args.db) if args.web else None)
+                              risky=RiskyList(args.db) if args.web else None,
+                              keep=bool(args.web))  # the editor needs a Sandbox that outlives its Task
         if args.web:
             from . import web
             threading.Thread(target=service.wait, daemon=True).start()  # Tasks the last Host left unfinished

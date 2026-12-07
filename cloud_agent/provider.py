@@ -25,6 +25,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class OpenAIProvider:
+    images = False  # tool results are text only here: a browser's page is read, not seen
     def __init__(self, api_key, model, base_url, sleep=time.sleep):
         url = urllib.parse.urlsplit(base_url)
         local = url.hostname in LOCAL
@@ -121,6 +122,8 @@ class OpenAIProvider:
 class AnthropicProvider(OpenAIProvider):
     """The same Provider speaking the Anthropic Messages format (the base URL is the server's root)."""
 
+    images = True  # a tool's screenshot goes back to the model as a picture
+
     def __init__(self, api_key, model, base_url, sleep=time.sleep):
         super().__init__(api_key, model, base_url, sleep)
         self.url = base_url.rstrip("/") + "/v1/messages"
@@ -141,8 +144,11 @@ class AnthropicProvider(OpenAIProvider):
                 turns.append({"role": "assistant", "content": blocks or [{"type": "text", "text": "(nothing)"}]})
                 continue
             if message["role"] == "tool":
+                text = message["output"] or "(no output)"
                 block = {"type": "tool_result", "tool_use_id": message["id"],
-                         "content": message["output"] or "(no output)"}
+                         "content": [{"type": "text", "text": text}, {"type": "image", "source": {
+                             "type": "base64", "media_type": "image/jpeg", "data": message["image"]}}]
+                         if message.get("image") else text}
             else:
                 block = {"type": "text", "text": message["text"] or "(nothing)"}
             if turns and turns[-1]["role"] == "user":  # results and the next words travel in one turn

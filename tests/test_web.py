@@ -1,6 +1,7 @@
 """The web app: identity from Tailscale, submitting Tasks and watching their steps."""
 import http.client
 import json
+import re
 import threading
 import time
 import unittest
@@ -198,13 +199,27 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.ask("POST", "/api/tasks", sent, Origin="https://evil.example")[0], 403)
         self.assertEqual(self.ask("POST", "/api/tasks", sent, **{"Content-Type": "text/plain"})[0], 415)
 
+    def test_review_mode_is_chosen_and_switched_over_the_api(self):
+        self.start()
+        status, task, _ = self.ask("POST", "/api/tasks", {"repo": str(self.repo), "request": "Greet", "review": True})
+        self.assertEqual(status, 201, task)
+        self.assertEqual(self.ask("GET", f"/api/tasks/{task['id']}")[1]["mode"], "review")
+        bob = "bob@example.test"
+        for action, body in (("mode", {"mode": "auto"}), ("review", {"path": "a", "decision": "accept"})):
+            self.assertEqual(self.ask("POST", f"/api/tasks/{task['id']}/{action}", body, user=bob)[0], 403)
+
     def test_the_page_comes_with_protective_headers(self):
         self.start()
         status, page, response = self.ask("GET", "/")
         self.assertEqual(status, 200)
         self.assertIn("default-src 'self'", response.getheader("Content-Security-Policy"))
         self.assertEqual(response.getheader("X-Content-Type-Options"), "nosniff")
-        self.assertEqual(self.ask("GET", "/app.js")[0], 200)
+        script = re.search(r'/_next/static/[^"]+\.js', page).group(0)  # the page's own files are served
+        status, body, response = self.ask("GET", script)
+        self.assertEqual((status, response.getheader("Content-Type").split(";")[0]), (200, "text/javascript"))
+        self.assertEqual(self.ask("GET", "/_next/nope.js")[0], 404)
+        self.assertEqual(self.ask("GET", "/..%2Fservice.py")[0], 404)  # nothing outside the static folder
+        self.assertEqual(self.ask("GET", "/_next/static/../../web.py")[0], 404)
         self.assertEqual(self.ask("GET", "/tasks/abc")[0], 200)  # the same page shows one Task
 
 

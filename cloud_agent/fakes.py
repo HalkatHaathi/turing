@@ -1,10 +1,15 @@
 """Stand-ins for the three external systems: Provider, Sandbox and GitHub."""
+import base64
+import json
 import os
 import shutil
 import signal
 import subprocess
 import tempfile
 import weakref
+import secrets
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -37,7 +42,59 @@ class LocalSandbox:
         return self
 
     def __exit__(self, *exc):
+        for server in getattr(self, "_servers", []):
+            server.shutdown()
+            server.server_close()
         self._tmp.cleanup()
+
+    def editor(self):
+        """A stand-in for the editor: (port on this machine, headers that get a request admitted)."""
+        port, headers = self._stand_in()
+        return port, headers
+
+    def viewer(self):
+        """A stand-in for the browser's viewer: (port, headers, the query that carries its password)."""
+        port, headers = self._stand_in()
+        return port, headers, "password=secret"
+
+    def browser(self, action, args):
+        """A stand-in for the browser: (text, picture or None)."""
+        if action == "screenshot":
+            return "screenshot taken", base64.b64encode(b"JPEG").decode()
+        if action == "text":
+            return "Page text: hello from the page", None
+        return f"{action} {json.dumps(args, sort_keys=True)}", None
+
+    def _stand_in(self):
+        secret = secrets.token_hex(16)
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.headers.get("X-Editor-Secret") != secret:
+                    self.send_response(403)
+                    self.send_header("Content-Length", "0")
+                    return self.end_headers()
+                if self.headers.get("Upgrade", "").lower() == "websocket":  # then echoes whatever comes
+                    self.wfile.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                                     b"Connection: Upgrade\r\n\r\n")
+                    self.wfile.flush()
+                    while data := self.connection.recv(4096):
+                        self.connection.sendall(data)
+                    return
+                body = f"editor {self.path} origin={self.headers.get('Origin')} host={self.headers.get('Host')}".encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.__dict__.setdefault("_servers", []).append(server)
+        return server.server_port, {"X-Editor-Secret": secret}
 
     def upload(self, source):
         subprocess.run(["cp", "-R", f"{source}/.", str(self.root)], check=True)

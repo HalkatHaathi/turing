@@ -4,7 +4,13 @@ Serve only on this machine and let `tailscale serve` put it on the tailnet: it a
 Tailscale-User-Login header, and no other way in may reach this port.
 """
 import json
+import http.client
+import mimetypes
+import select
+import socket
+import posixpath
 import re
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -12,7 +18,10 @@ from pathlib import Path
 IDENTITY = "Tailscale-User-Login"
 _STATIC = Path(__file__).parent / "static"
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-_BIG = ("patch",)
+_BIG = ("patch", "image")
+MAX_UPLOAD = 50_000_000
+# Next.js puts small inline scripts and styles in the page; everything the page shows comes from the API as text
+_CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'"
 
 
 def is_github_repo(repo):
@@ -21,8 +30,8 @@ def is_github_repo(repo):
 
 
 def _public(event):
-    # whole patches are far too big to stream
-    return {("patch_size" if k in _BIG else k): (len(v) if k in _BIG else v) for k, v in event.items()}
+    # whole patches are far too big to stream, and screenshots show what only the creator may see
+    return {(k + "_size" if k in _BIG else k): (len(v) if k in _BIG else v) for k, v in event.items()}
 
 
 def _words(value):
@@ -42,10 +51,118 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'self'")
+            self.send_header("Content-Security-Policy", _CSP)
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
+
+        def asset(self, parts):
+            # built by `npm run build` in web/; only files inside the static folder are ever served
+            path = _STATIC.joinpath(*parts).resolve()
+            if not path.is_relative_to(_STATIC.resolve()) or not path.is_file():
+                return self.send(404, {"error": "not found"})
+            kind = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+            self.send(200, path.read_bytes(), kind + ("; charset=utf-8" if kind.startswith("text/") or "javascript" in kind else ""))
+
+        def editor(self, person, parts, url):
+            """Pass the creator's browser through to the editor in the Task's Sandbox, with the secret it needs."""
+            task_id = parts[1]
+            prefix = f"/{parts[0]}/{task_id}"
+            # a page of another site could otherwise open the terminal as this person
+            origin = self.headers.get("Origin")
+            if (origin and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host")) \
+                    or self.headers.get("Sec-Fetch-Site") == "cross-site":
+                return self.send(403, {"error": "another site may not act for you"})
+            if url.path == prefix:
+                self.send_response(308)
+                self.send_header("Location", prefix + "/" + (f"?{url.query}" if url.query else ""))
+                self.send_header("Content-Length", "0")
+                return self.end_headers()
+            rest = url.path[len(prefix):]
+            if rest.startswith("//"):
+                return self.send(400, {"error": "bad path"})
+            # Sandbox servers would run as part of this site: refused however the path is written
+            shown = posixpath.normpath(re.sub("/+", "/", urllib.parse.unquote(rest)) or "/").lower()
+            if shown.startswith(("/proxy", "/absproxy")):
+                return self.send(404, {"error": "not found"})
+            kind = "viewer" if parts[0] == "browser" else "editor"
+            try:
+                port, extra, *query = service.viewer(task_id, person) if kind == "viewer" else service.editor(task_id, person)
+            except KeyError:
+                return self.send(404, {"error": "this Task has no Sandbox in use"})
+            except PermissionError as error:
+                return self.send(403, {"error": str(error)})
+            except ValueError as error:
+                return self.send(409, {"error": str(error)})
+            except RuntimeError:
+                return self.send(502, {"error": "the editor did not start"})
+            if kind == "viewer" and rest == "/":  # in with the password that only the Host knows
+                where = f"{prefix}/vnc.html?autoconnect=1&resize=scale&path={parts[0]}/{task_id}/websockify&{query[0]}"
+                if service.task(task_id)["browser"] != "person":
+                    where += "&view_only=1"  # watching only, until the creator has taken over
+                self.send_response(302)
+                self.send_header("Location", where)
+                self.send_header("Content-Length", "0")
+                return self.end_headers()
+            target = rest + (f"?{url.query}" if url.query else "")
+            where = f"127.0.0.1:{port}"
+            if "Transfer-Encoding" in self.headers:
+                return self.send(400, {"error": "send a body with a length"})
+            length = self.headers.get("Content-Length") or "0"
+            if not length.isdigit() or int(length) > MAX_UPLOAD:
+                return self.send(413 if length.isdigit() else 400, {"error": "that body is not accepted"})
+            skip = {"host", "cookie", "authorization", "origin", "content-length", "tailscale-user-login"}
+            headers = {k: v for k, v in self.headers.items() if k.lower() not in skip}
+            headers.update(extra)
+            headers["Host"] = where
+            if self.headers.get("Origin"):  # the editor refuses an origin that is not its own
+                headers["Origin"] = f"http://{where}"
+            if self.headers.get("Upgrade", "").lower() == "websocket":
+                return self.tunnel(task_id, port, f"{self.command} {target} HTTP/1.1", headers)
+            body = self.rfile.read(int(length)) if int(length) else None
+            # shortcut: whole responses are read before they are sent on, so there is no streaming
+            upstream = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+            try:
+                upstream.request(self.command, target, body, headers)
+                answer = upstream.getresponse()
+                data = answer.read()
+            except (OSError, http.client.HTTPException):
+                return self.send(502, {"error": "the editor did not answer"})
+            finally:
+                upstream.close()
+            self.send_response(answer.status)
+            for key, value in answer.getheaders():
+                if key.lower() not in ("transfer-encoding", "connection", "content-length", "keep-alive"):
+                    self.send_header(key, value)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+
+        def tunnel(self, task_id, port, line, headers):
+            try:
+                upstream = socket.create_connection(("127.0.0.1", port), timeout=10)
+            except OSError:
+                return self.send(502, {"error": "the editor did not answer"})
+            upstream.settimeout(None)
+            upstream.sendall((line + "\r\n" + "".join(f"{k}: {v}\r\n" for k, v in headers.items()) + "\r\n").encode())
+            self.close_connection = True
+            pair, last = (self.connection, upstream), time.monotonic()
+            try:
+                while True:
+                    ready, _, _ = select.select(pair, [], [], 30)
+                    for source in ready:
+                        data = source.recv(65536)
+                        if not data:
+                            return
+                        (upstream if source is self.connection else self.connection).sendall(data)
+                    if time.monotonic() - last > 60:  # a long session is not idle
+                        service.touch(task_id)
+                        last = time.monotonic()
+            except OSError:
+                pass
+            finally:
+                upstream.close()
 
         def who(self):
             # dev_user: for trying the app on this machine without Tailscale; everyone is then that person
@@ -60,12 +177,12 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                 return
             url = urllib.parse.urlsplit(self.path)
             parts = url.path.strip("/").split("/")
-            if url.path == "/" or parts[0] == "tasks":
+            if self.path.startswith(("/editor/", "/browser/")) and len(parts) >= 2:
+                return self.editor(person, parts, url)
+            if url.path == "/" or parts[0] == "tasks":  # the page routes by itself, from the hash
                 return self.send(200, (_STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
-            if url.path == "/app.css":
-                return self.send(200, (_STATIC / "app.css").read_bytes(), "text/css; charset=utf-8")
-            if url.path == "/app.js":
-                return self.send(200, (_STATIC / "app.js").read_bytes(), "text/javascript; charset=utf-8")
+            if parts[0] != "api":
+                return self.asset(parts)
             if parts == ["api", "risky"]:
                 return self.send(200, service.risky.get(person) if service.risky else [])
             if parts == ["api", "providers"]:
@@ -78,17 +195,28 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                 except KeyError:
                     return self.send(404, {"error": "no such Task"})
                 if len(parts) == 3:
-                    return self.send(200, task)
+                    return self.send(200, {**task, "editor": task["creator"] == person and service.has_editor(parts[2]),
+                                           "watch": task["creator"] == person and service.has_viewer(parts[2])})
                 if parts[3] == "events":
                     seen = urllib.parse.parse_qs(url.query).get("after", ["0"])[0]
                     after = int(seen) if seen.isdigit() else 0
                     return self.send(200, [_public(e) for e in service.events(parts[2])[after:]])
             self.send(404, {"error": "not found"})
 
+        def do_PUT(self):
+            self.do_POST()
+
+        do_DELETE = do_PATCH = do_PUT
+
         def do_POST(self):
             person = self.who()
             if not person:
                 return
+            parts = self.path.split("?")[0].strip("/").split("/")
+            if self.path.startswith(("/editor/", "/browser/")) and len(parts) >= 2:
+                return self.editor(person, parts, urllib.parse.urlsplit(self.path))
+            if self.command != "POST":
+                return self.send(405, {"error": "not allowed"})
             origin = self.headers.get("Origin")
             if origin and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host"):
                 return self.send(403, {"error": "another site may not act for you"})
@@ -133,11 +261,12 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                         return self.send(400, {"error": "choose one of your Providers"})
                     try:
                         return self.send(201, {"id": service.submit(repo.strip(), request, wait=False,
-                                                                    creator=person, provider=named)})
+                                                                    creator=person, provider=named,
+                                                                    review=body.get("review") is True)})
                     except ValueError as error:
                         return self.send(400, {"error": str(error)})
                 if parts[:2] == ["api", "tasks"] and len(parts) == 4 and parts[3] in ("follow-up", "resume", "stop", "message",
-                                                                              "switch-provider", "approve"):
+                                                                              "switch-provider", "approve", "mode", "review", "browser"):
                     task = service.task(parts[2])
                     if task["creator"] != person:
                         return self.send(403, {"error": "only the person who created a Task can control it"})
@@ -145,6 +274,12 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                         service.stop(parts[2])
                     elif parts[3] == "message":
                         service.message(parts[2], _words(body.get("text")))
+                    elif parts[3] == "mode":
+                        service.set_mode(parts[2], _words(body.get("mode")))
+                    elif parts[3] == "review":
+                        service.review(parts[2], _words(body.get("path")), _words(body.get("decision")))
+                    elif parts[3] == "browser":
+                        service.take_over(parts[2], body.get("control") == "person")
                     elif parts[3] == "approve":
                         service.approve(parts[2], body.get("allow") is True)
                     elif parts[3] == "switch-provider":

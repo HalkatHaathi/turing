@@ -1,13 +1,14 @@
 import fcntl
 import os
 import textwrap
+import threading
 import time
 import uuid
 from contextlib import contextmanager, suppress
 
 from dbos import DBOS, SetWorkflowID
 
-from . import loop
+from . import changes, loop
 from .events import EventLog
 from .git import git, patch_since, paths
 from .testing import Testing
@@ -25,6 +26,9 @@ TIME_UP = "the Sandbox reached its time limit; Continue to carry on in a new one
 _NEW_WORK = ("continued", "followup")
 # how many Tasks work at once; the others queue (a Sandbox is heavy for the Host)
 MAX_RUNNING = 3
+# a finished Task's Sandbox stays usable this long once nobody uses it, and never past this age
+KEEP_IDLE = 30 * 60
+KEEP_MAX = 90 * 60
 _ACTIVE = ("queued", "running")
 # DBOS is one per process, so one service at a time is the live one
 _live = None
@@ -42,7 +46,7 @@ class TaskService:
     """The one public way to submit Tasks and see what happened to them."""
 
     def __init__(self, db_path, provider, new_sandbox, github, clock=time.monotonic, max_running=MAX_RUNNING,
-                 providers=None, risky=None):
+                 providers=None, risky=None, keep=False):
         self.log = EventLog(db_path)
         self.provider = provider  # for Tasks that name none
         self.providers = providers  # each person's own
@@ -53,9 +57,15 @@ class TaskService:
         if max_running < 1:
             raise ValueError("at least one Task must be allowed to run")
         self.max_running = max_running
+        self.keep = keep  # whether a Sandbox outlives its work, for the editor
+        self._boxes = {}  # Task id -> its Sandbox, while it is kept
+        self._boxes_lock = threading.Lock()
+        self._closing = threading.Event()
+        if keep:
+            threading.Thread(target=self._sweeper, daemon=True).start()
         self._activate()
 
-    def submit(self, repo, request, wait=True, creator=None, provider=None):
+    def submit(self, repo, request, wait=True, creator=None, provider=None, review=False):
         """Queue a Task and return its id once it has ended, or at once with wait=False.
 
         Failures are recorded, not raised."""
@@ -63,6 +73,8 @@ class TaskService:
         self._owned(creator, provider)
         task_id = uuid.uuid4().hex[:12]
         self.log.append(task_id, "submitted", repo=repo, request=request, creator=creator, provider=provider)
+        if review:
+            self.log.append(task_id, "mode", mode="review")
         self._start(task_id, task_id, wait)
         return task_id
 
@@ -122,6 +134,29 @@ class TaskService:
         if task["status"] == "paused":
             self.resume(task_id, wait=wait)
 
+    def set_mode(self, task_id, mode):
+        """Switch a working Task between review mode (edits are summarised for you) and auto."""
+        self._at_work(task_id)
+        if mode not in ("review", "auto"):
+            raise ValueError("the mode is review or auto")
+        self.log.append(task_id, "mode", mode=mode)
+
+    def review(self, task_id, path, decision):
+        """Accept an edit made in review mode, or reject it: the agent's file is reverted and tests rerun."""
+        self._at_work(task_id)
+        everything = self.events(task_id)
+        events = loop.since_followup(everything)
+        open_paths = {f["path"] for e in events if e["type"] == "change" for f in e["files"]}
+        for e in events:
+            if e["type"] == "review" and e["decision"] == "accept" or e["type"] == "reverted":
+                open_paths.discard(e["path"])
+            elif e["type"] == "change":
+                open_paths |= {f["path"] for f in e["files"]}
+        open_paths -= {e["path"] for _, e in loop.pending_rejects(everything)}  # already decided
+        if decision not in ("accept", "reject") or path not in open_paths:
+            raise ValueError("accept or reject an edit that is listed and not yet decided")
+        self.log.append(task_id, "review", path=path, decision=decision)
+
     def stop(self, task_id):
         """End a Task that is queued or working; it stops before its next step."""
         self._at_work(task_id)
@@ -164,9 +199,78 @@ class TaskService:
             DBOS.retrieve_workflow(self._workflow_id(task_id)).get_result()
         return interrupted
 
+    def editor(self, task_id, person):
+        """(port on this machine, headers the Host must send) of a Task's editor; only its creator may ask."""
+        return self._inside(task_id, person, "editor")[:2]
+
+    def viewer(self, task_id, person):
+        """(port, headers, query) of the live view of a Task's browser; only its creator may ask."""
+        return self._inside(task_id, person, "viewer")
+
+    def _inside(self, task_id, person, kind):
+        if self.task(task_id)["creator"] != person:
+            raise PermissionError(f"only the person who created a Task can open its {kind}")
+        with self._boxes_lock:
+            box = self._boxes.get(task_id)
+            if box is None:
+                raise KeyError(f"Task {task_id} has no Sandbox in use")
+            box["last"] = self.clock()
+            if not hasattr(box["sandbox"], kind):
+                raise ValueError(f"this Sandbox has no {kind}")
+            starting = box.setdefault("starting", threading.Lock())
+        with starting:  # starting it can take a while: nothing else waits for this
+            if kind not in box:
+                box[kind] = box["sandbox"].__getattribute__(kind)()
+        return box[kind]
+
+    def has_editor(self, task_id):
+        with self._boxes_lock:
+            box = self._boxes.get(task_id)
+        return box is not None and hasattr(box["sandbox"], "editor")
+
+    def has_viewer(self, task_id):
+        with self._boxes_lock:
+            box = self._boxes.get(task_id)
+        return box is not None and hasattr(box["sandbox"], "viewer") and loop.has_browser(self.events(task_id)) is not None
+
+    def take_over(self, task_id, on):
+        """Take the browser from the agent (its calls are then refused), or give it back."""
+        self._at_work(task_id)
+        self.log.append(task_id, "browser_taken" if on else "browser_returned")
+
+    def touch(self, task_id):
+        with self._boxes_lock:
+            if task_id in self._boxes:
+                self._boxes[task_id]["last"] = self.clock()
+
+    def sweep(self):
+        """Remove the kept Sandboxes that have been idle too long, or are too old."""
+        now = self.clock()
+        with self._boxes_lock:
+            gone = [t for t, b in self._boxes.items() if not b["working"]
+                    and (now - b["last"] >= KEEP_IDLE or now - b["born"] >= KEEP_MAX)]
+            boxes = [self._boxes.pop(t) for t in gone]
+        for box in boxes:
+            with suppress(Exception):  # one that will not go must not keep the rest
+                box["manager"].__exit__(None, None, None)
+
+    def _sweeper(self):
+        while not self._closing.wait(30):
+            with suppress(Exception):
+                self.sweep()
+
+    def _release(self, task_id):
+        with self._boxes_lock:
+            box = self._boxes.pop(task_id, None)
+        if box:
+            box["manager"].__exit__(None, None, None)
+
     def close(self):
         global _live
         if _live is self:
+            self._closing.set()
+            for task_id in list(self._boxes):
+                self._release(task_id)
             DBOS.destroy()
             _live = None
             self._lock.close()
@@ -285,7 +389,7 @@ class TaskService:
             task["status"] = "queued"
         switched = [e["name"] for e in events if e["type"] == "provider_switched"]
         return {**task, "id": task_id, "repo": submitted["repo"], "request": submitted["request"],
-                "creator": submitted.get("creator"), "pending_approval": pending, "provider": (switched or [submitted.get("provider")])[-1]}
+                "creator": submitted.get("creator"), "pending_approval": pending, "mode": "review" if loop.reviewing(events) else "auto", "browser": loop.has_browser(events), "provider": (switched or [submitted.get("provider")])[-1]}
 
     def tasks(self):
         """Every Task, oldest first."""
@@ -293,8 +397,7 @@ class TaskService:
 
     def _work(self, task_id):
         """One attempt in a new Sandbox, carrying on from what the Event log says was done before."""
-        with self._sandbox() as sandbox:
-            born = self.clock()
+        with self._sandbox(task_id) as (sandbox, born):
 
             def check_time():
                 if self._stopped(task_id):
@@ -373,6 +476,9 @@ class TaskService:
             raise RuntimeError("no pull request: the agent changed files that the setup script also changed: "
                                + ", ".join(sorted(_clash(sandbox, start, base))))
         body = f"{final_reply}\n\n{testing.report}"
+        left = changes.unreviewed(loop.since_followup(self.events(task_id)), testing.patch)
+        if left:
+            body += "\n\n## Not reviewed\n" + "\n".join(f"- {path} (+{add} −{gone})" for path, add, gone in left)
         try:
             if followups:
                 message = f"{_title(followups[-1]['text'])}\n\n{body}"
@@ -386,16 +492,25 @@ class TaskService:
         self._finish(task_id, "pull_request_opened", pull_request=url)
 
     @contextmanager
-    def _sandbox(self):
+    def _sandbox(self, task_id):
+        self._release(task_id)  # an earlier attempt's Sandbox, kept for the editor
         manager = self.new_sandbox()
         try:
             sandbox = manager.__enter__()
         except Exception as error:
             raise loop.Interrupted(f"no Sandbox: {type(error).__name__}: {error}") from None
+        born = self.clock()
+        box = {"manager": manager, "sandbox": sandbox, "born": born, "last": born, "working": True}
+        if self.keep:
+            with self._boxes_lock:
+                self._boxes[task_id] = box
         try:
-            yield sandbox
+            yield sandbox, born
         finally:
-            manager.__exit__(None, None, None)
+            if self.keep:  # stays for the editor; the sweep removes it
+                box["working"], box["last"] = False, self.clock()
+            else:
+                manager.__exit__(None, None, None)
 
     def _save(self, task_id, sandbox, start, base, patch):
         """Keep the changes in the Event log; say whether they can become a pull request."""
