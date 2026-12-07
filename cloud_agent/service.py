@@ -182,7 +182,10 @@ class TaskService:
             except loop.Stopped:
                 self._finish(task_id, "stopped", reason="stopped by the person who created it")
             except loop.NeedsPerson as error:
-                self._finish(task_id, "paused", reason=str(error))
+                if self._stopped(task_id):  # pressed while it was handing off
+                    self._finish(task_id, "stopped", reason="stopped by the person who created it")
+                else:
+                    self._finish(task_id, "paused", reason=str(error))
             except loop.Interrupted as error:
                 self.log.append(task_id, "interrupted", reason=str(error))
                 if len(attempts) < RESUMES:
@@ -291,6 +294,13 @@ class TaskService:
         try:
             final_reply = loop.run(task_id, self.log, self.provider, sandbox, testing,
                                    resumed=bool(earlier), check_time=check_time)
+            if self._stopped(task_id):  # pressed during the tests
+                raise loop.Stopped()
+        except loop.Stopped:
+            saved = save_work()
+            self._finish(task_id, "stopped", reason="stopped by the person who created it",
+                         draft_available=saved and not followups)
+            return
         except loop.Unfinished as unfinished:
             saved = save_work()
             # with a pull request already open there is nothing separate to offer as a draft

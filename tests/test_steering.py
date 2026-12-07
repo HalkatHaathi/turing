@@ -95,6 +95,32 @@ class SteeringTest(unittest.TestCase):
         roles = [m["role"] for m in provider.seen[-1]]
         self.assertEqual(roles[-3:], ["assistant", "tool", "user"])
 
+    def during_the_tests(self, *replies):
+        provider = Gated([base.call("declare_tests", command="sleep 3"), *replies], at=99)
+        service, task_id = self.start(provider)
+        deadline = time.monotonic() + 30
+        while not any(e["type"] == "reply" and not e["tool_calls"] and e["text"] == "done"
+                      for e in service.events(task_id)):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+        return provider, service, task_id
+
+    def test_a_message_sent_during_the_tests_is_still_read_before_finishing(self):
+        provider, service, task_id = self.during_the_tests(
+            base.call("write_file", path="a.txt", content="x"), base.say("done"), base.say("Read it."))
+        service.message(task_id, "also mention the weather")
+        self.until(service, task_id, "pull_request_opened")
+        self.assertIn("also mention the weather", provider.seen[-1][-1]["text"])
+        self.assertTrue(self.github.pull_requests[0]["body"].startswith("Read it."))
+
+    def test_stop_during_the_tests_opens_no_pull_request_and_keeps_the_work_as_a_draft(self):
+        _, service, task_id = self.during_the_tests(
+            base.call("write_file", path="a.txt", content="x"), base.say("done"))
+        service.stop(task_id)
+        self.until(service, task_id, "stopped")
+        self.assertEqual(self.github.pull_requests, [])
+        self.assertTrue(service.task(task_id)["draft_available"])
+
     def test_messages_need_a_task_at_work_and_some_words(self):
         provider = Gated([base.NO_TESTS, base.say("done")], at=99)
         service, task_id = self.start(provider)

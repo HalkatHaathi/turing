@@ -50,14 +50,15 @@ async function one(id) {
     head.replaceChildren(el("h2", {}, task.repo), el("p", {className: "meta"}, task.creator || "", " — ", task.request),
       el("p", {}, el("span", {className: "status"}, task.status), task.reason ? " — " + task.reason : "",
         task.pull_request ? [" — ", el("a", {href: task.pull_request}, task.pull_request)] : ""));
-    if (shownStatus !== task.status) {
-      shownStatus = task.status;
+    const group = task.status === "queued" ? "running" : task.status; // typing survives the start
+    if (shownStatus !== group) {
+      shownStatus = group;
       controls.replaceChildren();
       // anyone may press these: the server refuses whoever did not create the Task
       if (task.status === "queued" || task.status === "running") {
         const text = el("textarea", {rows: 2, placeholder: "Tell the agent something; it reads this before its next step"});
         controls.append(el("button", {textContent: "Stop", onclick: () => act("stop")}), text,
-          el("button", {textContent: "Send message", onclick: async () => { await act("message", {text: text.value}); text.value = ""; }}));
+          el("button", {textContent: "Send message", onclick: async () => { if (await act("message", {text: text.value})) text.value = ""; }}));
       }
       if (task.status === "paused") controls.append(el("button", {textContent: "Continue", onclick: () => act("resume")}));
       if (task.pull_request && !["queued", "running", "paused"].includes(task.status)) {
@@ -73,7 +74,7 @@ async function one(id) {
     }
   };
   const act = async (what, body = {}) => {
-    try { await call("POST", `/api/tasks/${id}/${what}`, body); } catch (e) { show(e.message); }
+    try { await call("POST", `/api/tasks/${id}/${what}`, body); return true; } catch (e) { show(e.message); return false; }
   };
   await poll();
   timer = setInterval(() => poll().catch(() => {}), 1000);

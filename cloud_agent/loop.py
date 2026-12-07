@@ -122,6 +122,9 @@ def _run(task_id, log, provider, sandbox, testing, resumed, check_time):
             check_time()  # the tests may take long
             problem = testing.verify(reply["text"])
             if problem is None:
+                if _unread(log.read(task_id)):  # sent during the tests
+                    reply = None
+                    continue
                 return reply["text"]
             if _count(since_followup(log.read(task_id)), "feedback") + 1 >= MAX_ATTEMPTS:
                 raise Unfinished(f"still not passing after {MAX_ATTEMPTS} attempts: {problem}")
@@ -221,6 +224,9 @@ def _take_up(task_id, log, sandbox, testing, reply, check_time):
                               "run in part or in full. Check its effects before running it again.")
         elif call["name"] == "declare_tests" and testing.command is not None and call["id"] in started:
             log.append(task_id, "tool_result", id=call["id"], output=testing.declared())
+        elif _unread(log.read(task_id)):
+            log.append(task_id, "tool_result", id=call["id"],
+                       output="not run: the person sent a message first, which you will now see")
         else:  # never started, or safe to repeat
             check_time()
             _step(task_id, log, sandbox, testing, call)
@@ -297,6 +303,8 @@ def _messages(events):
         elif event["type"] == "message":
             held.append(event["text"])
             sent += 1
+        elif event["type"] == "finished":
+            held = []  # sent as the work ended: not for whatever work comes next
     if held and not _answers_owed(messages):
         messages += [{"role": "user", "text": MESSAGE + text} for text in held]
     return messages

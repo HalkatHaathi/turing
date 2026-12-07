@@ -25,6 +25,12 @@ def _public(event):
     return {("patch_size" if k in _BIG else k): (len(v) if k in _BIG else v) for k, v in event.items()}
 
 
+def _words(value):
+    if not isinstance(value, str):
+        raise ValueError("send the words as text")
+    return value
+
+
 def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -102,11 +108,11 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo):
                     if parts[3] == "stop":
                         service.stop(parts[2])
                     elif parts[3] == "message":
-                        service.message(parts[2], str(body.get("text", "")))
+                        service.message(parts[2], _words(body.get("text")))
                     elif parts[3] == "resume":
                         service.resume(parts[2], wait=False)
                     else:
-                        service.follow_up(parts[2], str(body.get("message", "")), wait=False)
+                        service.follow_up(parts[2], _words(body.get("message")), wait=False)
                     return self.send(202, {"id": parts[2]})
             except KeyError:
                 return self.send(404, {"error": "no such Task"})
