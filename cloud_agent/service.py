@@ -13,6 +13,9 @@ from .events import EventLog
 from .git import git, patch_since, paths
 from .testing import Testing
 
+# what a repository says to agents, read at the start of each stretch of work (at most this many characters each)
+NOTE_FILES = ("AGENTS.md", "CLAUDE.md")
+NOTE_LIMIT = 20_000
 SETUP_SCRIPT = ".cloud-agent/setup.sh"
 SETUP_TIMEOUT = 600
 # how often a Task is taken up again by itself after a fault
@@ -434,6 +437,7 @@ class TaskService:
         git(sandbox, "add -A")
         base = git(sandbox, "write-tree").strip()
         self.log.append(task_id, "sandbox_ready", base=base, commit=start)
+        self._read_notes(task_id, sandbox, events)
         testing = Testing(task_id, self.log, sandbox, base, start)
         testing.recall(events)
         testing.use_repository_script()
@@ -524,6 +528,24 @@ class TaskService:
         return self.github.open_pull_request(
             repo, branch=f"agent/{task_id}", commit=commit, title=_title(request), body=body, patch=patch,
             draft=draft)
+
+    def _read_notes(self, task_id, sandbox, events):
+        """The repository's own notes for agents, kept in the Event log so that a resumed Task reads the same."""
+        found = {}
+        for name in NOTE_FILES:
+            code, text = sandbox.run(f"test -f {name} && head -c {NOTE_LIMIT} {name}")
+            # bytes were cut, so a character may be half; the model's server needs clean text
+            text = text.encode("utf-8", "replace").decode("utf-8", "replace")
+            if not code and text.strip():
+                found[name] = text
+        before = [e for e in events if e["type"] == "repo_notes"]
+        if not found:
+            if before and before[-1]["text"]:  # the notes were removed: the old ones no longer apply
+                self.log.append(task_id, "repo_notes", names="", text="")
+            return
+        names, text = " and ".join(found), "".join(f"\n## {n}\n{t}\n" for n, t in found.items())
+        if not before or before[-1]["text"] != text:
+            self.log.append(task_id, "repo_notes", names=names, text=text)
 
     def _set_up(self, task_id, sandbox):
         if sandbox.run(f"test -f {SETUP_SCRIPT}")[0]:

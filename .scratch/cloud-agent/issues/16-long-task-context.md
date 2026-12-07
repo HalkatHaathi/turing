@@ -4,7 +4,7 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] AGENTS.md or CLAUDE.md is read
-- [ ] Older steps are summarised as context fills
+- [x] AGENTS.md or CLAUDE.md is read
+- [x] Older steps are summarised as context fills
