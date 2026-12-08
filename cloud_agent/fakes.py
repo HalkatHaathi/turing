@@ -206,7 +206,7 @@ class RecordingGitHub:
             weakref.finalize(self, shutil.rmtree, self._remotes[repo], True)
             _git("clone", "-q", "--bare", "--no-hardlinks", "--", repo, self._remotes[repo])
         # what others have pushed to the repository since; a branch, so that clones below carry the commits
-        _git("fetch", "-q", repo, "+HEAD:refs/heads/upstream-head", cwd=self._remotes[repo])
+        _git("fetch", "-q", os.path.abspath(repo), "+HEAD:refs/heads/upstream-head", cwd=self._remotes[repo])
         with tempfile.TemporaryDirectory() as tmp:
             _git("clone", "-q", "--no-checkout", self._remotes[repo], tmp)
             _git("read-tree", parent, cwd=tmp)

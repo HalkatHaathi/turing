@@ -141,7 +141,7 @@ export default function TaskView({ id }: { id: string }) {
         <button className={`${link} lg:hidden`} onClick={() => setSide(!side)} aria-pressed={side}>{side ? "Conversation" : "Details"}</button>
       </header>
 
-      <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(340px,5fr)_7fr]">
+      <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(340px,5fr)_minmax(0,7fr)]">
         <section aria-label="Conversation" className={`${side ? "hidden" : "flex"} min-h-0 flex-col lg:flex lg:border-r lg:border-line`}>
           <div className="min-h-0 flex-1 overflow-y-auto px-5 py-6" onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
             <div className="mx-auto flex max-w-2xl flex-col gap-4">
@@ -191,7 +191,7 @@ export default function TaskView({ id }: { id: string }) {
             </footer>)}
         </section>
 
-        <section aria-label="Details" className={`${side ? "flex" : "hidden"} min-h-0 flex-col lg:flex`}>
+        <section aria-label="Details" className={`${side ? "flex" : "hidden"} min-h-0 min-w-0 flex-col lg:flex`}>
           <div role="tablist" className="flex gap-1 overflow-x-auto border-b border-line px-3 py-2">
             {tabs.map(([k, name]) => <button key={k} role="tab" aria-selected={current === k} onClick={() => setTab(k)}
               className={`shrink-0 rounded-lg px-3 py-1.5 text-[13px] ${current === k ? "bg-raised text-ink" : "text-dim hover:text-ink"}`}>{name}</button>)}
