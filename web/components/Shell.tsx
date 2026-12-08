@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDownUp, CalendarClock, CircleAlert, CircleDashed, CircleCheck, CircleX, GitPullRequest, LoaderCircle, Menu, MessageCircleQuestion, Pin, Plus, Search, Settings as Gear, SquareTerminal, X } from "lucide-react";
+import { ArrowDownUp, CalendarClock, CircleAlert, CircleDashed, CircleCheck, CircleX, Folder, GitPullRequest, LoaderCircle, Menu, MessageCircleQuestion, Pin, Plus, Search, Settings as Gear, SquareTerminal, X } from "lucide-react";
 import { call, line, title, Task } from "@/lib/api";
 import { toneText } from "./bits";
 import Home from "./Home";
@@ -84,6 +84,8 @@ export default function Shell() {
       </li>);
   };
   const pinnedRows = shown.filter((t) => pinned.includes(t.id)), rest = shown.filter((t) => !pinned.includes(t.id));
+  // by primary repository, in the order of each one's first Task as sorted above
+  const groups = [...new Set(rest.map((t) => t.repo))].map((repo) => ({ repo, tasks: rest.filter((t) => t.repo === repo) }));
   const head = "flex items-center justify-between px-3 pb-1 pt-4 text-xs text-faint";
   const icon = "rounded-md p-1.5 text-faint hover:bg-raised hover:text-ink";
 
@@ -129,8 +131,13 @@ export default function Shell() {
           : shown.length === 0 ? <p className="px-3 py-2 text-faint">{query ? "No tasks match." : "No tasks yet. Describe one on the home page."}</p>
           : <>
             {pinnedRows.length > 0 && <><p className="px-3 pb-1 pt-1 text-xs text-faint">Pinned</p><ul>{pinnedRows.map(row)}</ul></>}
-            {rest.length > 0 && pinnedRows.length > 0 && <p className="px-3 pb-1 pt-3 text-xs text-faint">All</p>}
-            <ul>{rest.map(row)}</ul>
+            {groups.map((g) => (
+              <details key={g.repo} open className="mt-1">
+                <summary title={g.repo} className="flex cursor-pointer list-none items-center gap-1.5 rounded-md px-3 py-1 text-xs text-faint hover:text-ink [&::-webkit-details-marker]:hidden">
+                  <Folder size={12} className="shrink-0" aria-hidden /><span className="min-w-0 flex-1 truncate">{g.repo}</span><span className="tabular-nums">{g.tasks.length}</span>
+                </summary>
+                <ul>{g.tasks.map(row)}</ul>
+              </details>))}
           </>}
       </div>
       <a href="#/settings" aria-current={path === "/settings" ? "page" : undefined}

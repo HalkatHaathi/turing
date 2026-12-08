@@ -147,7 +147,7 @@ Work always starts from the newest code. A follow-up on an open pull request con
 
 ## The pages
 
-The web app is a dark interface in the style of the Claude Code desktop app: a sidebar with **Tasks**, **Ask**, **Review** and **Automations**, and a *Recent* list (search, sort by created or last updated, pin, an unread dot, a status line such as "Working" or "PR is ready · 12").
+The web app is a dark interface in the style of the Claude Code desktop app: a sidebar with **Tasks**, **Ask**, **Review** and **Automations**, and a *Recent* list grouped by each Task's primary repository, with pinned Tasks on top (search, sort by created or last updated, pin, an unread dot, a status line such as "Working" or "PR is ready · 12").
 
 - **Home**: the composer (request, repository, model, review edits) and a *Get started* checklist worked out from what exists.
 - **Task**: the conversation, with the agent's replies as Markdown and each step as a line that expands; beside it the Panes described above. Changes shows a diff per file (*Mark as viewed*). On a narrow screen one of them is shown at a time. The web app is built with `cd web && npm run build`.
