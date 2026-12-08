@@ -62,7 +62,7 @@ class LocalSandbox:
 
     def terminal(self):
         env = {"PATH": os.environ["PATH"], "HOME": str(self.root.parent), "PS1": "$ "}
-        return subprocess.Popen([sys.executable, "-u", "-c", TERMINAL], cwd=self.root, env=env,
+        return subprocess.Popen([sys.executable, "-I", "-u", "-c", TERMINAL], cwd=self.root, env=env,
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
     def browser(self, action, args):

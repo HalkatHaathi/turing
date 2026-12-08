@@ -69,6 +69,7 @@ class TaskService(LiveView):
         self._boxes = {}  # Task id -> its Sandbox, while it is kept
         self._boxes_lock = threading.Lock()
         self._opening = set()  # Tasks whose Sandbox is being started for looking around
+        self._pushing = set()  # Tasks whose Hand edits are being pushed
         self._closing = threading.Event()
         if keep:
             threading.Thread(target=self._sweeper, daemon=True).start()
@@ -99,10 +100,15 @@ class TaskService(LiveView):
         task = self.task(task_id)
         if task["status"] in (*_ACTIVE, "paused") or not task["pull_requests"]:
             raise ValueError(f"Task {task_id} has no pull request to follow up, or is not at rest")
+        self._not_pushing(task_id)
         if not message.strip():
             raise ValueError("say what the follow-up should do")
         self.log.append(task_id, "followup", text=message)
         self._start(task_id, self._workflow_id(task_id), wait)
+
+    def _not_pushing(self, task_id):
+        if task_id in self._pushing:
+            raise ValueError("your changes are being pushed: try again in a moment")
 
     def switch_provider(self, task_id, name):
         """Carry on a paused Task with another of its creator's Providers (then resume it)."""
@@ -199,6 +205,7 @@ class TaskService(LiveView):
         self._activate()
         if self.task(task_id)["status"] != "paused":
             raise ValueError(f"Task {task_id} is not paused")
+        self._not_pushing(task_id)
         self.log.append(task_id, "continued")
         self._start(task_id, self._workflow_id(task_id), wait)
 

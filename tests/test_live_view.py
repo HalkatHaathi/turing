@@ -102,6 +102,33 @@ class LiveViewTest(unittest.TestCase):
         self.assertEqual(self.get("file?path=greeting.txt")[1]["content"], "hello world\n")
         self.assertEqual(len(self.service._boxes), 1)
 
+    def test_changes_pushed_from_a_started_sandbox_keep_the_agents_work_and_are_not_put_back_twice(self):
+        self.start()
+        self.clock.now += KEEP_MAX + 1
+        self.service.sweep()
+        self.post("sandbox", {})
+        (self.service._boxes[self.id]["sandbox"].root / "new.txt").write_text("by hand\n")
+        self.assertEqual(self.post("push-edits", {"version": self.get("edits")[1]["version"]})[0], 200)
+        patch = self.service.changes(self.id)
+        self.assertIn("+hello world", patch)
+        self.assertIn("+by hand", patch)
+        self.clock.now += KEEP_MAX + 1
+        self.service.sweep()
+        self.assertEqual(self.post("sandbox", {})[1], {"notes": []})
+        self.assertEqual(self.get("file?path=new.txt")[1]["content"], "by hand\n")
+
+    def test_no_follow_up_starts_while_changes_are_being_pushed(self):
+        self.start()
+        self.service._pushing.add(self.id)
+        status, answer = self.post("follow-up", {"message": "more"})
+        self.assertEqual(status, 409)
+        self.assertIn("being pushed", answer["error"])
+
+    def test_a_repositorys_own_modules_do_not_break_the_file_tree(self):
+        self.start()
+        (self.service._boxes[self.id]["sandbox"].root / "json.py").write_text("raise SystemExit(1)\n")
+        self.assertEqual(self.get("files")[0], 200)
+
     def test_the_browser_can_be_opened_though_the_agent_never_used_it(self):
         self.start()
         self.assertTrue(self.ask("GET", self.api)[1]["watch"])

@@ -11,7 +11,7 @@ import { LiveContext, OpenFile, PaneId, PANES } from "./panes/context";
 
 const Panes = dynamic(() => import("./Panes"), { ssr: false });
 const ICONS = { files: FolderTree, editor: FileCode, terminal: SquareTerminal, browser: Globe, changes: FileDiff };
-type Edits_ = { repos: { repo: string; patch: string }[]; version: string };
+type HandEdits = { repos: { repo: string; patch: string }[]; version: string };
 
 export default function TaskView({ id }: { id: string }) {
   const [task, setTask] = useState<Task | null>(null);
@@ -21,8 +21,8 @@ export default function TaskView({ id }: { id: string }) {
   const [pick, setPick] = useState("");
   const [files, setFiles] = useState<OpenFile[]>([]), [active, setActive] = useState("");
   const [open, setOpen] = useState<string[]>([]), [wide, setWide] = useState(true), [narrow, setNarrow] = useState<PaneId | null>(null);
-  const [width, setWidth] = useState(460), [pushing, setPushing] = useState<Edits_ | null>(null);
-  const seen = useRef(0), end = useRef<HTMLDivElement>(null), stick = useRef(true);
+  const [width, setWidth] = useState(460), [pushing, setPushing] = useState<HandEdits | null>(null);
+  const saving = useRef(new Set<string>()), seen = useRef(0), end = useRef<HTMLDivElement>(null), stick = useRef(true);
   const dock = useRef<DockviewApi | null>(null), dialog = useRef<HTMLDialogElement>(null);
 
   const poll = useCallback(async () => {
@@ -61,7 +61,9 @@ export default function TaskView({ id }: { id: string }) {
   const read = async (path: string): Promise<OpenFile> => {
     const r = await call<{ content?: string; version?: string; binary?: boolean; large?: boolean }>("GET", `/api/tasks/${id}/file?path=${encodeURIComponent(path)}`);
     const note = r.binary ? "This is a binary file, so it is not shown." : r.large ? "This file is too large to show here. Open it in VS Code or the terminal." : undefined;
-    return { path, text: r.content ?? "", saved: r.content ?? "", version: r.version ?? "", note };
+    // the editor works in plain newlines; Windows line endings are put back on saving
+    const crlf = !!r.content?.includes("\r\n"), content = (r.content ?? "").replace(/\r\n/g, "\n");
+    return { path, text: content, saved: content, version: r.version ?? "", note, crlf };
   };
   const show = useCallback((pane: PaneId) => {
     if (dock.current) import("./Panes").then((m) => m.openPane(dock.current!, pane));
@@ -72,16 +74,18 @@ export default function TaskView({ id }: { id: string }) {
     const there = files.find((f) => f.path === path);
     setActive(path);
     if (there && there.text !== there.saved) return; // unsaved work is not read over
-    try { const file = await read(path); setFiles((all) => all.some((f) => f.path === path) ? all.map((f) => f.path === path ? file : f) : [...all, file]); }
+    try { const file = await read(path); setFiles((all) => all.some((f) => f.path === path) ? all.map((f) => f.path === path && f.text === f.saved ? file : f) : [...all, file]); }
     catch (e) { setError((e as Error).message); }
   };
   const save = async (path: string) => {
     const file = files.find((f) => f.path === path);
-    if (!file || file.text === file.saved) return;
+    if (!file || file.text === file.saved || saving.current.has(path)) return;
+    saving.current.add(path);
     try {
-      const { version } = await call<{ version: string }>("POST", `/api/tasks/${id}/file`, { path, content: file.text, version: file.version });
+      const { version } = await call<{ version: string }>("POST", `/api/tasks/${id}/file`, { path, content: file.crlf ? file.text.replace(/\n/g, "\r\n") : file.text, version: file.version });
       patch(path, { saved: file.text, version, error: undefined });
     } catch (e) { patch(path, { error: (e as Error).message }); }
+    finally { saving.current.delete(path); }
   };
   const closeFile = (path: string) => {
     const file = files.find((f) => f.path === path);
@@ -91,12 +95,14 @@ export default function TaskView({ id }: { id: string }) {
     if (active === path) setActive(rest[rest.length - 1]?.path ?? "");
   };
 
-  const handEdits = () => call<Edits_>("GET", `/api/tasks/${id}/edits`);
+  const handEdits = () => call<HandEdits>("GET", `/api/tasks/${id}/edits`);
   // a follow-up or resume starts a fresh Sandbox, so anything only in this one is lost
   const mayDiscard = async () => {
-    if (!task?.editor) return true;
-    const found = await handEdits().catch(() => null);
-    return !(found?.repos.length || unsaved) || confirm("You have hand edits that were not pushed. Carrying on discards them. Continue?");
+    if (!task?.editor || !task.mine) return true;
+    // only a single repository with its pull request just delivered can say for certain that nothing was changed
+    const clean = task.status === "pull_request_opened" && !task.attach.length && !unsaved
+      && (await handEdits().then((r) => !r.repos.length).catch(() => false));
+    return clean || confirm("Carrying on starts a fresh Sandbox. Anything you changed in this one and did not push is lost. Continue?");
   };
 
   if (missing) return <p className="p-8 text-dim">There is no such task.</p>;
@@ -126,7 +132,7 @@ export default function TaskView({ id }: { id: string }) {
               <p className="flex items-center gap-2 font-medium"><ShieldAlert size={16} className="text-warn" aria-hidden />The agent wants to run a risky command</p>
               <pre className="my-3 overflow-x-auto rounded-lg bg-side px-3 py-2 font-mono text-[13px] whitespace-pre-wrap break-words">{task.pending_approval.command}</pre>
               <p className="mb-3 text-dim">{task.pending_approval.reason}</p>
-              <div className="flex gap-2"><Button primary onClick={() => act("approve", { allow: true })}>Approve</Button><Button onClick={() => act("approve", { allow: false })}>Reject</Button></div>
+              <div className="flex gap-2"><Button primary onClick={async () => { if (task.status !== "paused" || await mayDiscard()) await act("approve", { allow: true }); }}>Approve</Button><Button onClick={async () => { if (task.status !== "paused" || await mayDiscard()) await act("approve", { allow: false }); }}>Reject</Button></div>
             </div>)}
           {task.pull_requests.map((p) => (
             <a key={p.url} href={p.url} target="_blank" rel="noreferrer" className="flex items-center gap-3 rounded-xl border border-line bg-surface p-3 hover:bg-raised">
@@ -171,7 +177,7 @@ export default function TaskView({ id }: { id: string }) {
       reload: (path) => { read(path).then((f) => patch(path, { ...f, error: undefined })).catch((e) => patch(path, { error: e.message })); },
       startSandbox: async () => {
         setError("");
-        try { const { notes } = await call<{ notes: string[] }>("POST", `/api/tasks/${id}/sandbox`, {}); setFiles([]); setActive(""); if (notes.length) setError(notes.join("\n")); await poll(); }
+        try { const { notes } = await call<{ notes: string[] }>("POST", `/api/tasks/${id}/sandbox`, {}); setFiles((all) => all.filter((f) => f.text !== f.saved)); if (notes.length) setError(notes.join("\n")); await poll(); }
         catch (e) { setError((e as Error).message); }
       } }}>
       <div className="flex h-full min-h-0 flex-col">

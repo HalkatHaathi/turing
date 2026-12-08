@@ -1,7 +1,7 @@
 import { createContext, useContext } from "react";
 import type { Task } from "@/lib/api";
 
-export type OpenFile = { path: string; text: string; saved: string; version: string; note?: string; error?: string };
+export type OpenFile = { path: string; text: string; saved: string; version: string; note?: string; error?: string; crlf?: boolean };
 export type Live = {
   task: Task;
   files: OpenFile[];

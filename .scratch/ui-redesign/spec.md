@@ -42,7 +42,7 @@ A dark interface modelled on the Claude Code desktop app: a Task sidebar, the co
 28. As a Task creator, I want that button to say what will not come back, so that I am not surprised.
 29. As a Task creator, I want to see my unpushed Hand edits and "Push my changes", so that they reach the pull request.
 30. As a Task creator, I want to see exactly what will be pushed first, so that nothing unexpected is sent.
-31. As a reviewer on GitHub, I want pushed Hand edits marked as untested, so that I review them with care.
+31. As a reviewer on GitHub, I want the commit of pushed Hand edits marked as untested, so that I review them with care.
 32. As a Task creator, I want a warning before a follow-up discards unpushed Hand edits, so that I do not lose them.
 33. As a Teammate who did not create a Task, I want to follow it but be told why files and terminal are closed to me, so that I am not confused.
 34. As a person, I want Home, Ask, Review, Automations and Settings restyled to match, with nothing removed.
@@ -55,7 +55,7 @@ A dark interface modelled on the Claude Code desktop app: a Task sidebar, the co
 - The Worklog tab and PR tab go away: steps live in the conversation, pull requests in the Task header.
 - Files: the Task service gains list, read and write, creator only, using the Sandbox's existing run, read and write. Paths are relative to the Task's root; escapes are refused. Reading returns a version; writing with a stale version is refused. Size limit applies; binary content is not returned.
 - Terminal: the Host runs a shell on a pseudo-terminal inside the Sandbox (`docker exec`) and carries it over a WebSocket of its own, for the creator and from the app's own page only. No port, password or image change. (Replaces the ttyd server first planned here.)
-- Browser: available for any live Sandbox; the Sandbox adapter reports the current address and reloads. Reload works only while the person has taken over.
+- Browser: available for any live Sandbox; the Sandbox adapter reports the current address and reloads. While the agent is working, reload works only once the person has taken over.
 - Any use of files, terminal or browser counts as use for the 30-minute idle limit. The 90-minute maximum is unchanged.
 - Start Sandbox: only for a Task at rest. It checks out code as ADR 0007 says, applies saved changes and runs the setup script, without starting the Agent loop. If saved changes no longer apply, it says so.
 - Push my changes: only for a Task at rest with an open pull request. It pushes the difference between the Sandbox and the pull request branch as one new commit, refused if the branch moved since the Sandbox was made or the changes touch what the setup script changed. It is recorded in the Event log.

@@ -233,7 +233,9 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                     send(b"", 8)
                     self.connection.shutdown(socket.SHUT_RDWR)  # the reader below then ends too
                 except (OSError, ValueError):
-                    pass
+                    with suppress(OSError, ValueError):  # nobody listens: drain, so the shell can still be hung up
+                        while shell.stdout.read1(65536):
+                            pass
 
             reader = threading.Thread(target=output, daemon=True)
             reader.start()
@@ -375,7 +377,9 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 return self.send(415, {"error": "send JSON"})
             try:
-                body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 1_000_000)))
+                body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0),
+                                                 # a file the editor may save, at four bytes a character
+                                                 2_500_000 if parts[-1:] == ["file"] else 1_000_000)))
             except ValueError:
                 body = None
             if not isinstance(body, dict):

@@ -8,5 +8,5 @@
 
 - [x] Shows what will be pushed first
 - [x] Refused if the branch moved
-- [x] Pull request says they are untested
+- [x] The commit says they are untested
 - [x] Follow-up warns before discarding unpushed edits

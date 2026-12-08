@@ -194,7 +194,7 @@ class DockerSandbox:
     def terminal(self):
         """A shell in this Sandbox, as a process speaking the protocol of live.TERMINAL."""
         return subprocess.Popen(
-            ["docker", "exec", "--interactive", "--workdir", ROOT, self.name, "python3", "-u", "-c", TERMINAL],
+            ["docker", "exec", "--interactive", "--workdir", ROOT, self.name, "python3", "-I", "-u", "-c", TERMINAL],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
     def browser(self, action, args):

@@ -8,7 +8,7 @@ import uuid
 from contextlib import suppress
 
 from . import changes, loop, repos
-from .git import _diff, git, paths, restore, snapshot
+from .git import _diff, git, paths, restore
 
 MAX_FILE = 400_000  # characters of one file the editor will open or save
 _ACTIVE = ("queued", "running")
@@ -111,18 +111,19 @@ class _Quiet:
 class LiveView:
     """Mixed into the Task service."""
 
-    def _box(self, task_id, person):
+    def _box(self, task_id, person, use=True):
         if self.task(task_id)["creator"] != person:
             raise PermissionError("only the person who created a Task can use its Sandbox")
         with self._boxes_lock:
             box = self._boxes.get(task_id)
             if box is None:
                 raise LookupError("this Task has no Sandbox in use")
-            box["last"] = self.clock()
+            if use:
+                box["last"] = self.clock()
         return box
 
     def _files(self, sandbox, *args):
-        command = " ".join(shlex.quote(a) for a in ("python3", "-c", _FILES, args[0], args[1], str(MAX_FILE), *args[2:]))
+        command = " ".join(shlex.quote(a) for a in ("python3", "-I", "-c", _FILES, args[0], args[1], str(MAX_FILE), *args[2:]))
         code, output = sandbox.run(command)
         if code:
             raise ValueError("the files could not be read")
@@ -157,7 +158,7 @@ class LiveView:
         return sandbox.terminal()
 
     def browser_address(self, task_id, person):
-        box = self._box(task_id, person)
+        box = self._box(task_id, person, use=False)  # the page asks every few seconds
         if "viewer" not in box:  # asking must not be what starts the browser
             return ""
         return box["sandbox"].browser("url", {})[0]
@@ -206,7 +207,6 @@ class LiveView:
         """Put each repository's latest code (ADR 0007) and unpushed changes into a new Sandbox."""
         events, notes = self.events(task_id), []
         primary = events[0]["repo"]
-        delivered = status in ("pull_request_opened", "draft_opened")
         for repo, folder in repos.of(events[0]):
             branch, state = None, None
             if self._has_pr(events, repo) and hasattr(self.github, "pull_request_info"):
@@ -222,26 +222,30 @@ class LiveView:
                 notes.append(str(error))
             git(sandbox, "add -A")
             base = git(sandbox, "write-tree").strip()
-            saved = [e["patch"] for e in events
-                     if e["type"] in ("changes", "checkpoint") and e.get("repo", primary) == repo]
-            # a merged pull request holds the work already; an open one does too, unless later work never got there
-            if saved and saved[-1] and state != "merged" and not (branch and delivered):
+            mine = [e for e in events if e.get("repo", primary) == repo]
+            if branch:  # the branch holds everything up to the last delivery
+                last = max((i for i, e in enumerate(mine) if e["type"] in ("pr_opened", "hand_edits_pushed")
+                            or (e["type"] == "finished" and e.get("pull_request"))), default=-1)
+                mine = mine[last + 1:]
+            saved = [e["patch"] for e in mine if e["type"] in ("changes", "checkpoint")]
+            if saved and saved[-1] and state != "merged":
                 try:
                     restore(sandbox, saved[-1])
                 except loop.NeedsPerson:
                     notes.append(f"{repo}: the saved changes no longer apply to its latest code, so they are not here")
             if branch and status == "pull_request_opened":
-                self._remember(box, repo, folder, sandbox, branch, start, base)
+                self._remember(box, repo, folder, sandbox, branch, base, paths(sandbox, f"{start} {base}"), head=start)
         return notes
 
-    def _remember(self, box, repo, folder, sandbox, branch, start, base):
-        """Note how things stand, so that what changes from now on can be told apart as Hand edits."""
+    def _head_of(self, repo, branch):
         with self.github.checkout(repo, branch) as clone:
-            head = subprocess.run(["git", "-C", clone, "rev-parse", "HEAD"], check=True,
-                                  capture_output=True).stdout.decode().strip()
+            return _host_git(clone, "rev-parse", "HEAD").strip()
+
+    def _remember(self, box, repo, folder, sandbox, branch, base, setup, head=None):
+        """Note how things stand, so that what changes from now on can be told apart as Hand edits."""
         box.setdefault("rest", {})[repo] = {
-            "folder": folder, "branch": branch, "head": head, "base": base, "tree": _tree(sandbox),
-            "setup": paths(sandbox, f"{start} {base}")}
+            "folder": folder, "branch": branch, "head": head or self._head_of(repo, branch), "base": base,
+            "tree": _tree(sandbox), "setup": setup}
 
     def _rest(self, task_id):
         """A Task that has just delivered its pull requests, with its Sandbox kept."""
@@ -256,14 +260,16 @@ class LiveView:
                 continue
             sandbox = repos.Folder(box["sandbox"], folder) if folder else box["sandbox"]
             with suppress(Exception):  # without it the Hand edits cannot be pushed; the Task itself is done
-                self._remember(box, repo, folder, sandbox, self._branch(task_id, repo, events),
-                               ready[-1]["commit"], ready[-1]["base"])
+                self._remember(box, repo, folder, sandbox, self._branch(task_id, repo, events), ready[-1]["base"],
+                               paths(sandbox, f"{ready[-1]['commit']} {ready[-1]['base']}"))
 
     def hand_edits(self, task_id, person):
         """{repos: [{repo, patch}], version}: what the creator changed since the pull request was last pushed."""
         box = self._box(task_id, person)
         found = []
         if self.task(task_id)["status"] == "pull_request_opened":
+            if not box.get("rest"):
+                raise ValueError("this Sandbox cannot tell your edits apart from the agent's work")
             for repo, rest in box.get("rest", {}).items():
                 sandbox = repos.Folder(box["sandbox"], rest["folder"]) if rest["folder"] else box["sandbox"]
                 _stage(sandbox)
@@ -273,8 +279,32 @@ class LiveView:
         text = json.dumps(found).encode()
         return {"repos": found, "version": hashlib.sha256(text).hexdigest() if found else ""}
 
+    def _save_whole(self, task_id, repo, branch):
+        """Save everything the pull request now holds, as the Task's changes."""
+        events = self.events(task_id)
+        primary = events[0]["repo"]
+        mine = [e for e in events if e.get("repo", primary) == repo]
+        renewed = max((i for i, e in enumerate(mine) if e["type"] == "renewed"), default=-1)
+        first = next(e["commit"] for e in mine[renewed + 1:] if e["type"] == "sandbox_ready")
+        with self.github.checkout(repo, branch) as clone:
+            patch = _host_git(clone, "diff", "--no-renames", "--binary", "--no-ext-diff", "--no-textconv",
+                              "--no-color", "--src-prefix=a/", "--dst-prefix=b/", first, "HEAD")
+        self.log.append(task_id, "changes", repo=repo, patch=patch)
+
     def push_hand_edits(self, task_id, person, version):
         """Add the Hand edits the creator has seen to the pull request, one commit per repository."""
+        self._box(task_id, person)  # refuses anyone else before anything is marked
+        with self._boxes_lock:
+            if task_id in self._pushing:
+                raise ValueError("these changes are being pushed already")
+            self._pushing.add(task_id)  # a follow-up or resume waits: it would remove the Sandbox
+        try:
+            self._push(task_id, person, version)
+        finally:
+            with self._boxes_lock:
+                self._pushing.discard(task_id)
+
+    def _push(self, task_id, person, version):
         edits = self.hand_edits(task_id, person)
         if not edits["repos"] or edits["version"] != version:
             raise ValueError("the changes are no longer what you saw: look again")
@@ -287,22 +317,23 @@ class LiveView:
             if hasattr(self.github, "pull_request_info") \
                     and self.github.pull_request_info(repo, rest["branch"])["state"] != "open":
                 raise ValueError(f"the pull request of {repo} is no longer open")
-            with self.github.checkout(repo, rest["branch"]) as clone:
-                head = subprocess.run(["git", "-C", clone, "rev-parse", "HEAD"], check=True,
-                                      capture_output=True).stdout.decode().strip()
-            if head != rest["head"]:
+            if self._head_of(repo, rest["branch"]) != rest["head"]:
                 raise ValueError(f"the pull request branch of {repo} moved since this Sandbox was made")
         for edit in edits["repos"]:
             repo, rest = edit["repo"], box["rest"][edit["repo"]]
             sandbox = repos.Folder(box["sandbox"], rest["folder"]) if rest["folder"] else box["sandbox"]
             self.github.push(repo, rest["branch"], commit=rest["head"], patch=edit["patch"],
                              message=f"Hand edits by {person}\n\nNot tested by the agent.")
-            self._remember(box, repo, rest["folder"], sandbox, rest["branch"], rest["base"], rest["base"])
-            box["rest"][repo]["setup"] = rest["setup"]
-            # the saved changes include them from now on, should the work ever have to be put back
-            self.log.append(task_id, "changes", repo=repo, patch=snapshot(sandbox, rest["base"]))
+            self._remember(box, repo, rest["folder"], sandbox, rest["branch"], rest["base"], rest["setup"])
+            with suppress(Exception):  # it is pushed; only the Changes Pane would be behind
+                self._save_whole(task_id, repo, rest["branch"])
             added, removed = changes.size(edit["patch"])
             self.log.append(task_id, "hand_edits_pushed", repo=repo, added=added, removed=removed)
+
+
+def _host_git(clone, *args):
+    return subprocess.run(["git", "-C", clone, *args], check=True,
+                          capture_output=True).stdout.decode("utf-8", "surrogateescape")
 
 
 def _stage(sandbox):
