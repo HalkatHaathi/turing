@@ -1,23 +1,38 @@
 "use client";
-import { useEffect, useState } from "react";
-import { Menu, Plus, Settings as Gear } from "lucide-react";
-import { call, Task } from "@/lib/api";
-import { Dot } from "./bits";
-import NewTask from "./NewTask";
+import { useEffect, useMemo, useState } from "react";
+import { ArrowDownUp, BookOpen, CalendarClock, GitPullRequest, Menu, MessageCircleQuestion, Pin, Plus, Search, Settings as Gear, SquareTerminal, X } from "lucide-react";
+import { call, line, title, Task } from "@/lib/api";
+import { ToneDot, toneText } from "./bits";
+import Home from "./Home";
+import Ask from "./Ask";
+import Review from "./Review";
+import Automations from "./Automations";
 import TaskView from "./TaskView";
 import Settings from "./Settings";
 
 // One page, routed by the hash, so the Python server only has to serve index.html.
 const route = () => (typeof location === "undefined" ? "/" : location.hash.slice(1) || "/");
+const stored = <T,>(key: string, fallback: T): T => { try { return JSON.parse(localStorage.getItem(key) ?? "") as T; } catch { return fallback; } };
+
+const NAV = [
+  { href: "#/", label: "Sessions", icon: SquareTerminal, match: (p: string) => p === "/" || p.startsWith("/tasks/") },
+  { href: "#/ask", label: "Ask", icon: MessageCircleQuestion, match: (p: string) => p === "/ask" },
+  { href: "#/review", label: "Review", icon: GitPullRequest, match: (p: string) => p === "/review" },
+  { href: "#/automations", label: "Automations", icon: CalendarClock, match: (p: string) => p === "/automations" },
+];
 
 export default function Shell() {
   const [path, setPath] = useState("/");
   const [tasks, setTasks] = useState<Task[] | null>(null);
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState(""), [searching, setSearching] = useState(false);
+  const [sort, setSort] = useState<"created" | "updated">("updated"), [sorting, setSorting] = useState(false);
+  const [pinned, setPinned] = useState<string[]>([]), [seen, setSeen] = useState<Record<string, number>>({});
 
   useEffect(() => {
     const old = location.pathname.match(/^\/tasks\/([^/]+)$/); // links printed by the command line
     if (old) location.replace("/#/tasks/" + old[1]);
+    setPinned(stored("pinned", [])); setSeen(stored("seen", {}));
     const sync = () => { setPath(route()); setOpen(false); };
     sync();
     addEventListener("hashchange", sync);
@@ -25,49 +40,115 @@ export default function Shell() {
   }, []);
 
   useEffect(() => {
-    const load = () => call<Task[]>("GET", "/api/tasks").then((t) => setTasks(t.reverse())).catch(() => {});
+    const load = () => call<Task[]>("GET", "/api/tasks").then(setTasks).catch(() => {});
     load();
     const timer = setInterval(load, 3000);
     return () => clearInterval(timer);
   }, []);
 
   const id = path.match(/^\/tasks\/([^/]+)$/)?.[1];
-  const link = (href: string, active: boolean) => `flex items-center gap-2.5 rounded-lg px-3 py-2 ${active ? "bg-raised text-ink" : "text-dim hover:text-ink"}`;
+  const viewing = tasks?.find((t) => t.id === id);
+  useEffect(() => { // what you are looking at is read
+    if (!viewing || seen[viewing.id] >= viewing.updated) return;
+    const next = { ...seen, [viewing.id]: viewing.updated };
+    setSeen(next); localStorage.setItem("seen", JSON.stringify(next));
+  }, [viewing, seen]);
+
+  const pin = (taskId: string) => {
+    const next = pinned.includes(taskId) ? pinned.filter((p) => p !== taskId) : [...pinned, taskId];
+    setPinned(next); localStorage.setItem("pinned", JSON.stringify(next));
+  };
+
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return (tasks ?? []).filter((t) => !q || `${t.request} ${t.repo}`.toLowerCase().includes(q))
+      .sort((a, b) => b[sort] - a[sort]);
+  }, [tasks, query, sort]);
+
+  const row = (t: Task) => {
+    const l = line(t);
+    const unread = t.id !== id && (seen[t.id] ?? 0) < t.updated;
+    return (
+      <li key={t.id} className="group relative">
+        <a href={`#/tasks/${t.id}`} aria-current={t.id === id ? "page" : undefined}
+          className={`block rounded-lg px-3 py-2 pr-9 ${t.id === id ? "bg-raised" : "hover:bg-raised/60"}`}>
+          <span className={`block truncate ${t.id === id ? "text-ink" : "text-ink/90"}`}>{t.kind === "ask" ? "Ask: " : ""}{title(t)}</span>
+          <span className={`flex items-center gap-1.5 truncate text-xs ${toneText[l.tone]}`}><ToneDot tone={l.tone} />{l.text}</span>
+        </a>
+        {unread && <span aria-label="New activity" className="absolute right-3 top-3 size-1.5 rounded-full bg-ink group-hover:hidden" />}
+        <button aria-label={pinned.includes(t.id) ? "Unpin" : "Pin"} aria-pressed={pinned.includes(t.id)} onClick={() => pin(t.id)}
+          className={`absolute right-1.5 top-2 hidden rounded-md p-1 text-faint hover:text-ink focus-visible:block group-hover:block ${pinned.includes(t.id) ? "!block text-ink" : ""}`}><Pin size={13} /></button>
+      </li>);
+  };
+  const pinnedRows = shown.filter((t) => pinned.includes(t.id)), rest = shown.filter((t) => !pinned.includes(t.id));
+  const head = "flex items-center justify-between px-3 pb-1 pt-4 text-xs text-faint";
+  const icon = "rounded-md p-1.5 text-faint hover:bg-raised hover:text-ink";
 
   const nav = (
-    <nav className="flex h-full flex-col gap-1 p-3" aria-label="Tasks">
-      <a href="#/" className="mb-2 flex h-9 items-center justify-center gap-2 rounded-full bg-ink text-sm font-medium text-ground hover:bg-white">
-        <Plus size={16} aria-hidden />New task
-      </a>
-      <p className="px-3 pb-1 pt-3 text-xs text-faint">Tasks</p>
+    <nav className="flex h-full min-h-0 flex-col p-3" aria-label="Main">
+      <div className="mb-3 flex items-center gap-2.5 px-1">
+        <span aria-hidden className="grid size-7 place-items-center rounded-lg bg-ink text-sm font-semibold text-ground">C</span>
+        <span className="flex-1 font-semibold">Cloud agent</span>
+        <a href="#/" aria-label="New session" className={icon}><Plus size={16} /></a>
+      </div>
+      <ul className="flex flex-col gap-0.5">
+        {NAV.map((n) => (
+          <li key={n.label}><a href={n.href} aria-current={n.match(path) ? "page" : undefined}
+            className={`flex items-center gap-2.5 rounded-lg px-3 py-2 ${n.match(path) ? "bg-raised text-ink" : "text-dim hover:bg-raised/60 hover:text-ink"}`}>
+            <n.icon size={16} aria-hidden />{n.label}</a></li>))}
+      </ul>
+
+      <div className={head}>
+        <span>Recent</span>
+        <span className="flex items-center gap-0.5">
+          <button aria-label="Search sessions" aria-pressed={searching} onClick={() => { setSearching(!searching); setQuery(""); }} className={icon}><Search size={14} /></button>
+          <span className="relative">
+            <button aria-label="Sort sessions" aria-expanded={sorting} onClick={() => setSorting(!sorting)} className={icon}><ArrowDownUp size={14} /></button>
+            {sorting && (
+              <div role="menu" className="absolute right-0 top-8 z-10 w-44 rounded-xl border border-line bg-raised p-1.5 shadow-lg">
+                <p className="px-2.5 pb-1 pt-1 text-xs text-faint">Sort by</p>
+                {([["created", "Created time"], ["updated", "Last updated"]] as const).map(([k, name]) => (
+                  <button key={k} role="menuitemradio" aria-checked={sort === k} onClick={() => { setSort(k); setSorting(false); }}
+                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-ink hover:bg-line">{name}{sort === k && <span aria-hidden className="size-1.5 rounded-full bg-ink" />}</button>))}
+              </div>)}
+          </span>
+        </span>
+      </div>
+      {searching && (
+        <div className="relative mb-1 px-1">
+          <input autoFocus aria-label="Search sessions" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search sessions"
+            className="h-8 w-full rounded-lg bg-ground px-3 pr-8 text-ink outline-none ring-1 ring-line placeholder:text-faint focus:ring-dim" />
+          {query && <button aria-label="Clear search" onClick={() => setQuery("")} className="absolute right-2.5 top-1.5 text-faint hover:text-ink"><X size={14} /></button>}
+        </div>)}
+
       <div className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1">
         {tasks === null ? <p className="px-3 py-2 text-faint">Loading…</p>
-          : tasks.length === 0 ? <p className="px-3 py-2 text-faint">No tasks yet. Start one above.</p>
-          : tasks.map((t) => (
-            <a key={t.id} href={`#/tasks/${t.id}`} aria-current={t.id === id ? "page" : undefined} className={`${link("", t.id === id)} items-start`}>
-              <span className="mt-1.5"><Dot status={t.status} /></span>
-              <span className="min-w-0">
-                <span className="block truncate">{t.request}</span>
-                <span className="block truncate text-xs text-faint">{t.repo}</span>
-              </span>
-            </a>))}
+          : shown.length === 0 ? <p className="px-3 py-2 text-faint">{query ? "No sessions match." : "No sessions yet. Describe one on the home page."}</p>
+          : <>
+            {pinnedRows.length > 0 && <><p className="px-3 pb-1 pt-1 text-xs text-faint">Pinned</p><ul>{pinnedRows.map(row)}</ul></>}
+            {rest.length > 0 && pinnedRows.length > 0 && <p className="px-3 pb-1 pt-3 text-xs text-faint">All</p>}
+            <ul>{rest.map(row)}</ul>
+          </>}
       </div>
-      <a href="#/settings" className={link("", path === "/settings")}><Gear size={16} aria-hidden />Settings</a>
+      <a href="#/settings" aria-current={path === "/settings" ? "page" : undefined}
+        className={`mt-2 flex items-center gap-2.5 rounded-lg px-3 py-2 ${path === "/settings" ? "bg-raised text-ink" : "text-dim hover:bg-raised/60 hover:text-ink"}`}><Gear size={16} aria-hidden />Settings</a>
     </nav>
   );
 
   return (
-    <div className="grid h-dvh grid-rows-[auto_1fr] md:grid-cols-[260px_1fr] md:grid-rows-1">
+    <div className="grid h-dvh grid-rows-[auto_1fr] md:grid-cols-[280px_1fr] md:grid-rows-1">
       <header className="flex h-12 items-center gap-3 border-b border-line px-3 md:hidden">
         <button aria-label="Menu" aria-expanded={open} onClick={() => setOpen(!open)} className="rounded-lg p-2 text-dim hover:text-ink"><Menu size={18} /></button>
         <span className="font-semibold">Cloud agent</span>
       </header>
-      <aside className={`${open ? "block" : "hidden"} min-h-0 bg-surface md:block md:border-r md:border-line`}>
-        <div className="hidden h-14 items-center px-6 font-semibold md:flex">Cloud agent</div>
-        <div className="h-[calc(100%-3.5rem)] max-md:h-full">{nav}</div>
-      </aside>
+      <aside className={`${open ? "block" : "hidden"} min-h-0 bg-surface md:block md:border-r md:border-line`}>{nav}</aside>
       <main className={`${open ? "hidden" : ""} min-h-0 min-w-0 md:block`}>
-        {id ? <TaskView key={id} id={id} /> : path === "/settings" ? <Settings /> : <NewTask />}
+        {id ? <TaskView key={id} id={id} />
+          : path === "/settings" ? <Settings />
+          : path === "/ask" ? <Ask tasks={tasks ?? []} />
+          : path === "/review" ? <Review tasks={tasks ?? []} />
+          : path === "/automations" ? <Automations />
+          : <Home tasks={tasks} />}
       </main>
     </div>
   );

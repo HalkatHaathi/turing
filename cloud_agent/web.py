@@ -15,6 +15,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from .automations import EVERY
+
 IDENTITY = "Tailscale-User-Login"
 _STATIC = Path(__file__).parent / "static"
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -187,6 +189,8 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                 return self.send(200, service.risky.get(person) if service.risky else [])
             if parts == ["api", "providers"]:
                 return self.send(200, service.providers.names(person) if service.providers else [])
+            if parts == ["api", "automations"]:
+                return self.send(200, service.automations.list(person))
             if parts[:2] == ["api", "tasks"] and len(parts) == 2:
                 return self.send(200, service.tasks())
             if parts[:2] == ["api", "tasks"] and len(parts) in (3, 4):
@@ -197,6 +201,8 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                 if len(parts) == 3:
                     return self.send(200, {**task, "editor": task["creator"] == person and service.has_editor(parts[2]),
                                            "watch": task["creator"] == person and service.has_viewer(parts[2])})
+                if parts[3] == "changes":
+                    return self.send(200, {"patch": service.changes(parts[2])})
                 if parts[3] == "events":
                     seen = urllib.parse.parse_qs(url.query).get("after", ["0"])[0]
                     after = int(seen) if seen.isdigit() else 0
@@ -251,6 +257,24 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                         and service.providers:
                     service.providers.remove(person, urllib.parse.unquote(parts[2]))
                     return self.send(200, service.providers.names(person))
+                if parts == ["api", "automations"]:
+                    name, repo, request = (body.get(k) for k in ("name", "repo", "request"))
+                    minutes = EVERY.get(body.get("every"))
+                    if not (isinstance(name, str) and name.strip() and isinstance(request, str) and request.strip()
+                            and isinstance(repo, str) and is_github_repo(repo.strip()) and repo_ok(repo.strip())
+                            and minutes):
+                        return self.send(400, {"error": "give a name, a GitHub repository as owner/name, "
+                                                        "a request and how often (hour, day or week)"})
+                    named = body.get("provider")
+                    if service.providers and not isinstance(named, str):
+                        return self.send(400, {"error": "choose one of your Providers"})
+                    auto = service.automations.add(person, name.strip(), repo.strip(), request, minutes, time.time(),
+                                                   provider=named, review=body.get("review") is True)
+                    return self.send(201, {"id": auto})
+                if parts[:2] == ["api", "automations"] and len(parts) == 4 and parts[3] == "remove":
+                    if not service.automations.remove(person, parts[2]):
+                        return self.send(404, {"error": "no such schedule"})
+                    return self.send(200, service.automations.list(person))
                 if parts == ["api", "tasks"]:
                     repo, request = body.get("repo"), body.get("request")
                     if not (isinstance(repo, str) and isinstance(request, str) and request.strip()
@@ -262,7 +286,8 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                     try:
                         return self.send(201, {"id": service.submit(repo.strip(), request, wait=False,
                                                                     creator=person, provider=named,
-                                                                    review=body.get("review") is True)})
+                                                                    review=body.get("review") is True,
+                                                                    ask=body.get("ask") is True)})
                     except ValueError as error:
                         return self.send(400, {"error": str(error)})
                 if parts[:2] == ["api", "tasks"] and len(parts) == 4 and parts[3] in ("follow-up", "resume", "stop", "message",

@@ -9,6 +9,7 @@ from contextlib import contextmanager, suppress
 from dbos import DBOS, SetWorkflowID
 
 from . import changes, loop
+from .automations import Automations
 from .events import EventLog
 from .git import git, patch_since, paths
 from .testing import Testing
@@ -51,6 +52,7 @@ class TaskService:
     def __init__(self, db_path, provider, new_sandbox, github, clock=time.monotonic, max_running=MAX_RUNNING,
                  providers=None, risky=None, keep=False):
         self.log = EventLog(db_path)
+        self.automations = Automations(db_path)
         self.provider = provider  # for Tasks that name none
         self.providers = providers  # each person's own
         self.risky = risky  # each person's own list of Risky commands
@@ -68,14 +70,15 @@ class TaskService:
             threading.Thread(target=self._sweeper, daemon=True).start()
         self._activate()
 
-    def submit(self, repo, request, wait=True, creator=None, provider=None, review=False):
+    def submit(self, repo, request, wait=True, creator=None, provider=None, review=False, ask=False):
         """Queue a Task and return its id once it has ended, or at once with wait=False.
 
         Failures are recorded, not raised."""
         self._activate()
         self._owned(creator, provider)
         task_id = uuid.uuid4().hex[:12]
-        self.log.append(task_id, "submitted", repo=repo, request=request, creator=creator, provider=provider)
+        self.log.append(task_id, "submitted", repo=repo, request=request, creator=creator, provider=provider,
+                        **({"kind": "ask"} if ask else {}))
         if review:
             self.log.append(task_id, "mode", mode="review")
         self._start(task_id, task_id, wait)
@@ -261,6 +264,8 @@ class TaskService:
         while not self._closing.wait(30):
             with suppress(Exception):
                 self.sweep()
+            with suppress(Exception):
+                self.run_due()
 
     def _release(self, task_id):
         with self._boxes_lock:
@@ -363,7 +368,8 @@ class TaskService:
         commit = [e for e in events if e["type"] == "sandbox_ready"][-1]["commit"]
         url = self._open(task_id, submitted["repo"], commit, submitted["request"],
                          f"Unfinished work.\n\n{task['reason']}", patch, draft=True)
-        self._finish(task_id, "draft_opened", pull_request=url, draft_available=False)
+        added, removed = changes.size(patch)
+        self._finish(task_id, "draft_opened", pull_request=url, draft_available=False, added=added, removed=removed)
         return url
 
     def events(self, task_id):
@@ -373,7 +379,8 @@ class TaskService:
         events = self.events(task_id)
         if not events:
             raise KeyError(f"no Task {task_id}")
-        fresh = {"status": "running", "reason": None, "pull_request": None, "draft_available": False}
+        fresh = {"status": "running", "reason": None, "pull_request": None, "draft_available": False,
+                 "added": 0, "removed": 0}
         submitted = events[0]
         task, started, pending = dict(fresh), False, None
         for event in events:
@@ -391,8 +398,28 @@ class TaskService:
         if task["status"] == "running" and not started:
             task["status"] = "queued"
         switched = [e["name"] for e in events if e["type"] == "provider_switched"]
-        return {**task, "id": task_id, "repo": submitted["repo"], "request": submitted["request"],
+        created, updated = self.log.span(task_id)
+        return {**task, "created": created, "updated": updated, "kind": submitted.get("kind", "task"),
+                "id": task_id, "repo": submitted["repo"], "request": submitted["request"],
                 "creator": submitted.get("creator"), "pending_approval": pending, "mode": "review" if loop.reviewing(events) else "auto", "browser": loop.has_browser(events), "provider": (switched or [submitted.get("provider")])[-1]}
+
+    def changes(self, task_id):
+        """The patch most recently saved for the Task, or an empty one."""
+        patches = [e["patch"] for e in self.events(task_id) if e["type"] == "changes"]
+        return patches[-1] if patches else ""
+
+    def run_due(self, now=None, wait=False):
+        """Start a Task for each schedule that is due; return their ids."""
+        now = time.time() if now is None else now
+        started = []
+        for auto in self.automations.due(now):
+            with suppress(Exception):  # one schedule that cannot start must not stop the rest
+                started.append(self.submit(auto["repo"], auto["request"], wait=wait, creator=auto["creator"],
+                                           provider=auto["provider"], review=auto["review"]))
+                self.automations.ran(auto["id"], now, started[-1])
+                continue
+            self.automations.ran(auto["id"], now, None)
+        return started
 
     def tasks(self):
         """Every Task, oldest first."""
@@ -473,6 +500,9 @@ class TaskService:
             with suppress(Exception):  # keep what we can, but report the original failure
                 save_work()
             raise
+        if events[0].get("kind") == "ask":
+            self._finish(task_id, "answered", reason=final_reply)
+            return
         if not testing.patch:
             self._finish(task_id, "no_changes", reason=final_reply or "the agent made no changes")
             return
@@ -493,7 +523,8 @@ class TaskService:
             self._finish(task_id, "failed", reason=f"{type(error).__name__}: {error}",
                          draft_available=not followups)
             return
-        self._finish(task_id, "pull_request_opened", pull_request=url)
+        added, removed = changes.size(testing.patch)
+        self._finish(task_id, "pull_request_opened", pull_request=url, added=added, removed=removed)
 
     @contextmanager
     def _sandbox(self, task_id):

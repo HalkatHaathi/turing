@@ -1,8 +1,9 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowUp, Code2, Eye, Globe, GitPullRequest, Square, TerminalSquare, ShieldAlert } from "lucide-react";
-import { call, Edit, Ev, LIVE, Provider, Task } from "@/lib/api";
-import { Button, field, Problem, Status } from "./bits";
+import { ArrowUp, Eye, GitPullRequest, Square, TerminalSquare, ShieldAlert } from "lucide-react";
+import { call, Edit, Ev, line, LIVE, prNumber, Provider, Task, title } from "@/lib/api";
+import { Button, field, Problem, ToneDot, toneText } from "./bits";
+import Diff from "./Diff";
 
 type Step = { key: number; kind: "you" | "agent" | "run" | "note" | "edits"; files?: Edit[]; text?: string; title?: string; body?: string; output?: string };
 
@@ -86,7 +87,7 @@ export default function TaskView({ id }: { id: string }) {
   const [events, setEvents] = useState<Ev[]>([]);
   const [providers, setProviders] = useState<Provider[]>([]);
   const [text, setText] = useState(""), [error, setError] = useState(""), [missing, setMissing] = useState(false);
-  const [pick, setPick] = useState("");
+  const [pick, setPick] = useState(""), [tab, setTab] = useState("worklog"), [side, setSide] = useState(false);
   const seen = useRef(0), end = useRef<HTMLDivElement>(null), stick = useRef(true);
 
   const poll = useCallback(async () => {
@@ -112,77 +113,97 @@ export default function TaskView({ id }: { id: string }) {
   const live = LIVE.includes(task.status);
   const finished = !live && task.status !== "paused";
   const list = steps(events);
+  const l = line(task);
+  const chat = list.filter((x) => x.kind === "you" || x.kind === "agent" || x.kind === "note");
+  const work = list.filter((x) => x.kind === "run" || x.kind === "edits");
+  const tabs = [["worklog", "Worklog"], ["changes", `Changes${task.added + task.removed ? ` +${task.added} −${task.removed}` : ""}`],
+    ...(task.pull_request ? [["pr", `PR${prNumber(task) ? " #" + prNumber(task) : ""}`]] : []),
+    ...(task.editor ? [["editor", "Editor"]] : []), ...(task.watch ? [["browser", "Browser"]] : [])];
+  const current = tabs.some(([k]) => k === tab) ? tab : "worklog";
+  const link = "inline-flex h-8 items-center gap-1.5 rounded-full bg-raised px-3 text-[13px] hover:bg-line";
 
   return (
     <div className="flex h-full flex-col">
-      <header className="border-b border-line px-5 py-4 md:px-8">
-        <div className="mx-auto flex max-w-3xl items-start justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="truncate text-base font-semibold">{task.repo}</h1>
-            <p className="mt-0.5 flex flex-wrap items-center gap-x-3 text-dim"><Status status={task.status} />{task.creator && <span className="text-faint">{task.creator}</span>}</p>
-          </div>
-          {task.editor && <a href={`/editor/${task.id}/`} target="_blank" rel="noreferrer"
-            className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full bg-raised px-4 text-sm font-medium hover:bg-line"><Code2 size={14} aria-hidden />Open editor</a>}
-          {task.watch && <a href={`/browser/${task.id}/`} target="_blank" rel="noreferrer"
-            className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full bg-raised px-4 text-sm font-medium hover:bg-line"><Globe size={14} aria-hidden />Watch browser</a>}
-          {live && task.browser && <Button aria-pressed={task.browser === "person"} className={task.browser === "person" ? "ring-1 ring-dim" : ""}
-            onClick={async () => { const take = task.browser !== "person";
-              if (await act("browser", { control: take ? "person" : "agent" }) && take) window.open(`/browser/${task.id}/`, "_blank"); }}>{task.browser === "person" ? "Hand browser back" : "Take over browser"}</Button>}
-          {live && <div className="flex shrink-0 gap-2">
-            <Button aria-pressed={task.mode === "review"} onClick={() => act("mode", { mode: task.mode === "review" ? "auto" : "review" })}
-              className={task.mode === "review" ? "ring-1 ring-dim" : ""}><Eye size={14} aria-hidden />Review {task.mode === "review" ? "on" : "off"}</Button>
-            <Button onClick={() => act("stop")}><Square size={14} aria-hidden />Stop</Button>
-          </div>}
+      <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line px-5 py-3">
+        <div className="min-w-0 flex-1">
+          <h1 className="truncate text-base font-semibold">{title(task)}</h1>
+          <p className={`flex items-center gap-1.5 text-xs ${toneText[l.tone]}`}><ToneDot tone={l.tone} />{l.text}<span className="text-faint">· {task.repo}</span></p>
         </div>
+        {task.pull_request && <a href={task.pull_request} target="_blank" rel="noreferrer" className={link}><GitPullRequest size={13} className="text-ok" aria-hidden />{prNumber(task) ? `#${prNumber(task)}` : "Pull request"}</a>}
+        {live && task.browser && <Button className="h-8 text-[13px]" aria-pressed={task.browser === "person"} onClick={async () => { const take = task.browser !== "person";
+          if (await act("browser", { control: take ? "person" : "agent" }) && take) setTab("browser"); }}>{task.browser === "person" ? "Hand browser back" : "Take over browser"}</Button>}
+        {live && <>
+          <Button className="h-8 text-[13px]" aria-pressed={task.mode === "review"} onClick={() => act("mode", { mode: task.mode === "review" ? "auto" : "review" })}><Eye size={13} aria-hidden />Review {task.mode === "review" ? "on" : "off"}</Button>
+          <Button className="h-8 text-[13px]" onClick={() => act("stop")}><Square size={13} aria-hidden />Stop</Button></>}
+        <button className={`${link} lg:hidden`} onClick={() => setSide(!side)} aria-pressed={side}>{side ? "Conversation" : "Details"}</button>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-6 md:px-8" onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
-        <div className="mx-auto flex max-w-3xl flex-col gap-4">
-          <p className="rounded-xl bg-raised px-4 py-3 whitespace-pre-wrap">{task.request}</p>
-          {list.map((s) => s.kind === "run" ? <Run key={s.key} s={s} />
-            : s.kind === "edits" ? <Edits key={s.key} s={s} live={live} act={act} />
-            : s.kind === "you" ? <p key={s.key} className="self-end max-w-[85%] rounded-xl bg-raised px-4 py-3 whitespace-pre-wrap">{s.text}</p>
-            : s.kind === "agent" ? <p key={s.key} className="whitespace-pre-wrap">{s.text}</p>
-            : <p key={s.key} className="text-xs text-faint">{s.text}</p>)}
-          {task.reason && !live && <p className="text-dim">{task.reason}</p>}
-          {task.pending_approval && (
-            <div role="alert" className="rounded-xl bg-surface p-4">
-              <p className="flex items-center gap-2 font-medium"><ShieldAlert size={16} className="text-warn" aria-hidden />The agent wants to run a risky command</p>
-              <pre className="my-3 overflow-x-auto rounded-lg bg-ground px-3 py-2 font-mono text-[13px] whitespace-pre-wrap break-words">{task.pending_approval.command}</pre>
-              <p className="mb-3 text-dim">{task.pending_approval.reason}</p>
-              <div className="flex gap-2"><Button primary onClick={() => act("approve", { allow: true })}>Approve</Button><Button onClick={() => act("approve", { allow: false })}>Reject</Button></div>
-            </div>)}
-          {task.pull_request && (
-            <a href={task.pull_request} target="_blank" rel="noreferrer" className="flex items-center gap-3 rounded-xl bg-surface p-4 hover:bg-raised">
-              <GitPullRequest size={18} className="text-ok" aria-hidden /><span className="min-w-0"><span className="block font-medium">Pull request opened</span><span className="block truncate text-dim">{task.pull_request}</span></span>
-            </a>)}
-          <div ref={end} />
-        </div>
-      </div>
-
-      {(live || task.status === "paused" || (finished && task.pull_request)) && (
-        <footer className="border-t border-line px-5 py-4 md:px-8">
-          <div className="mx-auto flex max-w-3xl flex-col gap-3">
-            <Problem text={error} />
-            {task.status === "paused" && (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-dim">Paused. Pick a model and carry on:</span>
-                <select aria-label="Model" className="h-9 rounded-full bg-raised px-3" value={pick} onChange={(e) => setPick(e.target.value)}>
-                  {providers.map((p) => <option key={p.name} value={p.name}>{p.name} · {p.model}</option>)}
-                </select>
-                <Button primary onClick={async () => { if (await act("switch-provider", { name: pick })) await act("resume"); }}>Switch and continue</Button>
-                <Button onClick={() => act("resume")}>Continue</Button>
-              </div>)}
-            {(live || finished) && (
-              <form className="flex items-end gap-2" onSubmit={async (e) => { e.preventDefault(); if (!text.trim()) return;
-                if (await act(live ? "message" : "follow-up", live ? { text } : { message: text })) setText(""); }}>
-                <textarea aria-label={live ? "Message the agent" : "More work on this pull request"} rows={2} className={`${field} resize-none`} value={text} onChange={(e) => setText(e.target.value)}
-                  placeholder={live ? "Tell the agent something. It reads this before its next step." : "Ask for more work on this pull request"}
-                  onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit(); }} />
-                <button aria-label="Send" className="grid size-9 shrink-0 place-items-center rounded-full bg-ink text-ground hover:bg-white disabled:opacity-40" disabled={!text.trim()}><ArrowUp size={16} /></button>
-              </form>)}
+      <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(340px,5fr)_7fr]">
+        <section aria-label="Conversation" className={`${side ? "hidden" : "flex"} min-h-0 flex-col lg:flex lg:border-r lg:border-line`}>
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-6" onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
+            <div className="mx-auto flex max-w-2xl flex-col gap-4">
+              <p className="self-end max-w-[85%] rounded-2xl bg-raised px-4 py-3 whitespace-pre-wrap">{task.request}</p>
+              {chat.map((s) => s.kind === "you" ? <p key={s.key} className="self-end max-w-[85%] rounded-2xl bg-raised px-4 py-3 whitespace-pre-wrap">{s.text}</p>
+                : s.kind === "agent" ? <p key={s.key} className="whitespace-pre-wrap">{s.text}</p>
+                : <p key={s.key} className="text-xs text-faint">{s.text}</p>)}
+              {work.length > 0 && <button onClick={() => { setTab("worklog"); setSide(true); }} className="self-start rounded-full bg-surface px-3 py-1.5 text-xs text-dim hover:text-ink">{work.length} steps in the worklog</button>}
+              {task.reason && !live && <p className={task.kind === "ask" ? "whitespace-pre-wrap rounded-2xl bg-surface p-4" : "text-dim"}>{task.reason}</p>}
+              {task.pending_approval && (
+                <div role="alert" className="rounded-xl bg-surface p-4">
+                  <p className="flex items-center gap-2 font-medium"><ShieldAlert size={16} className="text-warn" aria-hidden />The agent wants to run a risky command</p>
+                  <pre className="my-3 overflow-x-auto rounded-lg bg-ground px-3 py-2 font-mono text-[13px] whitespace-pre-wrap break-words">{task.pending_approval.command}</pre>
+                  <p className="mb-3 text-dim">{task.pending_approval.reason}</p>
+                  <div className="flex gap-2"><Button primary onClick={() => act("approve", { allow: true })}>Approve</Button><Button onClick={() => act("approve", { allow: false })}>Reject</Button></div>
+                </div>)}
+              {task.pull_request && (
+                <a href={task.pull_request} target="_blank" rel="noreferrer" className="flex items-center gap-3 rounded-xl bg-surface p-4 hover:bg-raised">
+                  <GitPullRequest size={18} className="text-ok" aria-hidden /><span className="min-w-0 flex-1"><span className="block font-medium">Pull request{prNumber(task) ? ` #${prNumber(task)}` : ""}</span><span className="block truncate text-dim">{task.pull_request}</span></span>
+                  <span className="text-xs tabular-nums"><span className="text-ok">+{task.added}</span> <span className="text-bad">−{task.removed}</span></span>
+                </a>)}
+              <div ref={end} />
+            </div>
           </div>
-        </footer>)}
+          {(live || task.status === "paused" || (finished && task.pull_request)) && (
+            <footer className="border-t border-line px-5 py-4">
+              <div className="mx-auto flex max-w-2xl flex-col gap-3">
+                <Problem text={error} />
+                {task.status === "paused" && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-dim">Paused. Pick a model and carry on:</span>
+                    <select aria-label="Model" className="h-9 rounded-full bg-raised px-3" value={pick} onChange={(e) => setPick(e.target.value)}>
+                      {providers.map((p) => <option key={p.name} value={p.name}>{p.name} · {p.model}</option>)}
+                    </select>
+                    <Button primary onClick={async () => { if (await act("switch-provider", { name: pick })) await act("resume"); }}>Switch and continue</Button>
+                    <Button onClick={() => act("resume")}>Continue</Button>
+                  </div>)}
+                {(live || finished) && (
+                  <form className="flex items-end gap-2 rounded-2xl bg-surface p-2 ring-1 ring-line focus-within:ring-dim" onSubmit={async (e) => { e.preventDefault(); if (!text.trim()) return;
+                    if (await act(live ? "message" : "follow-up", live ? { text } : { message: text })) setText(""); }}>
+                    <textarea aria-label={live ? "Message the agent" : "More work on this pull request"} rows={2} className="block w-full resize-none bg-transparent px-2 py-1.5 outline-none placeholder:text-faint" value={text} onChange={(e) => setText(e.target.value)}
+                      placeholder={live ? "Tell the agent something. It reads this before its next step." : "Ask for more work on this pull request"}
+                      onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit(); }} />
+                    <button aria-label="Send" className="grid size-8 shrink-0 place-items-center rounded-full bg-ink text-ground hover:bg-white disabled:opacity-30" disabled={!text.trim()}><ArrowUp size={16} /></button>
+                  </form>)}
+              </div>
+            </footer>)}
+        </section>
+
+        <section aria-label="Details" className={`${side ? "flex" : "hidden"} min-h-0 flex-col lg:flex`}>
+          <div role="tablist" className="flex gap-1 overflow-x-auto border-b border-line px-3 py-2">
+            {tabs.map(([k, name]) => <button key={k} role="tab" aria-selected={current === k} onClick={() => setTab(k)}
+              className={`shrink-0 rounded-lg px-3 py-1.5 text-[13px] ${current === k ? "bg-raised text-ink" : "text-dim hover:text-ink"}`}>{name}</button>)}
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {current === "worklog" && (work.length === 0 ? <p className="p-6 text-dim">Nothing done yet. Commands and edits appear here as the agent works.</p>
+              : <div className="flex flex-col gap-3 p-4">{work.map((s) => s.kind === "run" ? <Run key={s.key} s={s} /> : <Edits key={s.key} s={s} live={live} act={act} />)}</div>)}
+            {current === "changes" && <Diff id={id} version={`${task.updated}`} />}
+            {current === "pr" && task.pull_request && <div className="p-6"><a href={task.pull_request} target="_blank" rel="noreferrer" className={link}>Open on GitHub</a>
+              <p className="mt-4 text-dim">{task.added + task.removed ? `+${task.added} −${task.removed} lines` : ""}</p></div>}
+            {current === "editor" && <iframe title="Editor" src={`/editor/${task.id}/`} className="h-full w-full border-0" />}
+            {current === "browser" && <iframe title="Browser" src={`/browser/${task.id}/`} className="h-full w-full border-0" />}
+          </div>
+        </section>
+      </div>
     </div>
   );
 }

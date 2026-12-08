@@ -40,3 +40,9 @@ def unreviewed(events, patch):
             waiting.pop(event["path"], None)
     files = by_file(patch)
     return [(path, *_counts(files[path])) for path in waiting if path in files]
+
+
+def size(patch):
+    """(lines added, lines removed) over the whole patch."""
+    counts = [_counts(chunk) for chunk in by_file(patch).values()]
+    return sum(a for a, _ in counts), sum(r for _, r in counts)

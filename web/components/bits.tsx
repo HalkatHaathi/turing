@@ -20,3 +20,20 @@ export const Button = ({ primary, className = "", ...rest }: React.ButtonHTMLAtt
 export const field = "w-full rounded-xl bg-surface px-3.5 py-2.5 text-ink placeholder:text-faint outline-none ring-1 ring-line focus:ring-dim";
 
 export const Problem = ({ text }: { text: string }) => text ? <p role="alert" className="text-sm text-bad">{text}</p> : null;
+
+const toneClass = { live: "bg-ok", warn: "bg-warn", ok: "bg-ok", bad: "bg-bad", dim: "bg-faint" };
+export const toneText = { live: "text-ok", warn: "text-warn", ok: "text-dim", bad: "text-bad", dim: "text-faint" };
+export const ToneDot = ({ tone }: { tone: keyof typeof toneClass }) =>
+  <span aria-hidden className={`inline-block size-1.5 shrink-0 rounded-full ${toneClass[tone]} ${tone === "live" ? "animate-pulse" : ""}`} />;
+
+export const Page = ({ title, children, wide }: { title: string; children: React.ReactNode; wide?: boolean }) => (
+  <div className="h-full overflow-y-auto">
+    <div className={`mx-auto px-5 py-10 md:px-10 ${wide ? "max-w-5xl" : "max-w-3xl"}`}>
+      <h1 className="mb-8 text-xl font-semibold">{title}</h1>
+      {children}
+    </div>
+  </div>
+);
+
+export const Chip = ({ children }: { children: React.ReactNode }) =>
+  <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-raised px-3 text-[13px] text-dim">{children}</span>;

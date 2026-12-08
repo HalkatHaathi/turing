@@ -1,0 +1,49 @@
+"use client";
+import { useEffect, useState } from "react";
+import { ArrowUp, Eye } from "lucide-react";
+import { call, Provider } from "@/lib/api";
+import { Problem } from "./bits";
+
+// The big rounded box on the home and Ask pages: a request, the repository, the model, and a send button.
+export default function Composer({ ask, heading, placeholder }: { ask?: boolean; heading: string; placeholder: string }) {
+  const [providers, setProviders] = useState<Provider[] | null>(null);
+  const [repo, setRepo] = useState(""), [request, setRequest] = useState(""), [provider, setProvider] = useState("");
+  const [review, setReview] = useState(false), [error, setError] = useState(""), [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setRepo(localStorage.getItem("repo") ?? "");
+    call<Provider[]>("GET", "/api/providers").then((p) => { setProviders(p); setProvider(p[0]?.name ?? ""); }).catch((e) => setError(e.message));
+  }, []);
+
+  const send = async () => {
+    setBusy(true); setError(""); localStorage.setItem("repo", repo);
+    try { const { id } = await call<{ id: string }>("POST", "/api/tasks", { repo, request, provider, review: ask ? false : review, ask: !!ask }); location.hash = `/tasks/${id}`; }
+    catch (e) { setError((e as Error).message); setBusy(false); }
+  };
+  const pill = "h-8 rounded-full bg-raised px-3 text-[13px] text-dim outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-ink";
+
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); send(); }} className="w-full">
+      <h1 className="mb-6 text-center text-2xl font-semibold">{heading}</h1>
+      <div className="rounded-2xl bg-surface p-3 ring-1 ring-line focus-within:ring-dim">
+        <textarea aria-label="Request" value={request} onChange={(e) => setRequest(e.target.value)} placeholder={placeholder} rows={3} required
+          onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit(); }}
+          className="block w-full resize-none bg-transparent px-2 py-1.5 text-[15px] text-ink outline-none placeholder:text-faint" />
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <input aria-label="Repository" value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="owner/name" required autoComplete="off" className={`${pill} w-40 placeholder:text-faint`} />
+          {providers && providers.length > 0 && (
+            <select aria-label="Model" value={provider} onChange={(e) => setProvider(e.target.value)} className={`${pill} max-w-44`}>
+              {providers.map((p) => <option key={p.name} value={p.name}>{p.name} · {p.model}</option>)}
+            </select>)}
+          {!ask && <button type="button" aria-pressed={review} onClick={() => setReview(!review)} title="See each edit as it happens and reject what you do not want"
+            className={`${pill} inline-flex items-center gap-1.5 ${review ? "!bg-line !text-ink" : ""}`}><Eye size={13} aria-hidden />Review edits</button>}
+          <button aria-label={ask ? "Ask" : "Start session"} disabled={busy || !provider || !repo.trim() || !request.trim()}
+            className="ml-auto grid size-8 place-items-center rounded-full bg-ink text-ground hover:bg-white disabled:opacity-30"><ArrowUp size={16} /></button>
+        </div>
+      </div>
+      <div className="mt-3 min-h-5 text-center">
+        {providers && providers.length === 0 ? <a href="#/settings" className="text-dim underline underline-offset-4 hover:text-ink">Add a model provider first</a> : <Problem text={error} />}
+      </div>
+    </form>
+  );
+}

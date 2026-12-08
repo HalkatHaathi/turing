@@ -33,6 +33,8 @@ If the repository already has unit tests, also add tests for your change to them
 When you are finished, reply without tool calls, describing what you changed and how you verified it."""
 
 
+ASK_INSTRUCTIONS = """You answer one question about a repository. Read its files and run read-only commands to find out.
+Do not change any file. Reply with the answer, naming the files and lines it rests on."""
 HAND_OFF = ("The time for this Sandbox is nearly up. Without calling any tool, reply with a short handoff note "
             "for whoever continues: what is done, what remains, and anything learned that would otherwise be lost.")
 DROPPED = ("Changes saved from earlier could not be applied to the branch as it is now: they may already be on "
@@ -153,7 +155,7 @@ def _run(task_id, log, provider, sandbox, testing, resumed, check_time, risky):
             continue
         if not reply["tool_calls"]:
             check_time()  # the tests may take long
-            problem = testing.verify(reply["text"])
+            problem = None if log.read(task_id)[0].get("kind") == "ask" else testing.verify(reply["text"])
             if problem is None:
                 if _unread(log.read(task_id)) or pending_rejects(log.read(task_id)):  # sent during the tests
                     reply = None
@@ -192,11 +194,16 @@ def _apply_rejects(task_id, log, testing):
         log.append(task_id, "reverted", of=position, path=event["path"], **shown)
 
 
+_READ_ONLY = ("read_file", "run_command", "browser_open", "browser_click", "browser_type", "browser_screenshot",
+              "browser_text")
+
+
 def _ask(task_id, log, provider):
     _summarise(task_id, log, provider)
     events = log.read(task_id)
+    tools = [t for t in TOOLS if t["name"] in _READ_ONLY] if events[0].get("kind") == "ask" else TOOLS
     try:
-        reply = provider.complete(_messages(events), TOOLS)
+        reply = provider.complete(_messages(events), tools)
     except NeedsPerson:
         raise
     except Exception as error:
@@ -414,7 +421,7 @@ def _summarise(task_id, log, provider):
 
 def _messages(events):
     notes = [e for e in events if e["type"] == "repo_notes"]
-    system = INSTRUCTIONS + (NOTES.format(names=notes[-1]["names"]) + notes[-1]["text"]
+    system = (ASK_INSTRUCTIONS if events and events[0].get("kind") == "ask" else INSTRUCTIONS) + (NOTES.format(names=notes[-1]["names"]) + notes[-1]["text"]
                              if notes and notes[-1]["text"] else "")
     summaries = [(i, e) for i, e in enumerate(events) if e["type"] == "summary"]
     upto = summaries[-1][1]["upto"] if summaries else -1

@@ -73,7 +73,7 @@ Stop ends a queued or working Task before its next step (a model call or command
 
 ## Review mode
 
-Tick *Review mode* when starting a Task (or switch it on and off while the Task works). The agent never waits: after each step that changes files, the page lists the edited files with lines added and removed, and says whether a file was written by the agent or by a command it ran. *Reject* puts that one file back as it was before the agent began (or removes it, if new), reruns the tests and tells the agent the result; *Accept* marks it reviewed. Edits nobody accepted stay in the work and are listed under "Not reviewed" in the pull request.
+Tick *Review edits* when starting a Task (or switch it on and off while the Task works). The agent never waits: after each step that changes files, the page lists the edited files with lines added and removed, and says whether a file was written by the agent or by a command it ran. *Reject* puts that one file back as it was before the agent began (or removes it, if new), reruns the tests and tells the agent the result; *Accept* marks it reviewed. Edits nobody accepted stay in the work and are listed under "Not reviewed" in the pull request.
 
 ## Editor and terminal
 
@@ -134,3 +134,15 @@ The Docker tests are skipped until the image exists. They need internet access.
 ## Sandbox safety
 
 Sandboxes see none of the Host's files, reach the internet, and cannot reach the Host or private networks. `--sandbox local` has **no isolation**: use it only with scripts you have read.
+
+## The pages
+
+The web app follows the layout of Devin's: a sidebar with **Sessions**, **Ask**, **Review** and **Automations**, and a *Recent* list (search, sort by created or last updated, pin, an unread dot, a status line such as "Working" or "PR is ready · 12").
+
+- **Home**: the composer (request, repository, model, review edits) and a *Get started* checklist worked out from what exists.
+- **Session**: the conversation on the left; on the right a Worklog, a Changes diff viewer (per-file *Mark as viewed*), the pull request, and the Editor and Browser when the Task has them.
+- **Ask**: a question about a repository. The agent may read and run commands but gets no tool that writes, and whatever it changes is thrown away: the Task ends `answered`, with no pull request.
+- **Review**: the pull requests the agent opened, grouped, with lines added and removed; paste any pull request URL to open it.
+- **Automations**: a request that starts a Task every hour, day or week as you. Schedules are checked every 30 seconds while the server runs with `keep` (the web app); one missed while it was down runs once when it comes back, not once per missed period.
+
+Not built, because nothing stands behind them here: Wiki, onboarding, organizations, login (Tailscale is the login), voice prompts.
