@@ -135,6 +135,12 @@ The Docker tests are skipped until the image exists. They need internet access.
 
 Sandboxes see none of the Host's files, reach the internet, and cannot reach the Host or private networks. `--sandbox local` has **no isolation**: use it only with scripts you have read.
 
+## Several repositories
+
+A Task has a primary repository and up to four attached ones, all of one owner and all writable. Each is cloned into its own folder of the Sandbox (a lone repository stays at the root), has its own tests, baseline and test report, and gets its own pull request if it changed. Pull requests open as soon as their repository is ready; one that GitHub refuses for a reason the code can fix goes back to the agent (five rounds per repository, then `unfinished`), and one no code change can fix (auth, no App installation) pauses the Task. With two or more, each description lists the others.
+
+Work always starts from the newest code. A follow-up on an open pull request continues its branch; on a merged one it starts from the latest default branch on a new branch (`agent/<task>-2`); on a closed one it does the same with the closed pull request's changes applied on top. Comments on the pull request (conversation, review, commit) are read for open and closed ones and given to the agent as quoted text, never as instructions: in a private repository everyone's except bots', in a public one only owners', members' and collaborators'. Before a pull request is made, the repository's head is compared with the commit the work started from; if it moved, the attempt starts again from the new head, and changes that no longer apply are dropped and redone by the agent. Not tried against real GitHub: the comment and pull request state calls.
+
 ## The pages
 
 The web app follows the layout of Devin's: a sidebar with **Sessions**, **Ask**, **Review** and **Automations**, and a *Recent* list (search, sort by created or last updated, pin, an unread dot, a status line such as "Working" or "PR is ready · 12").

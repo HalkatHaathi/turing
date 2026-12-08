@@ -26,6 +26,7 @@ RESUMES = 2
 RETRY_WAIT = 15
 # seconds of a Sandbox's life after which nothing new is started; it removes itself at 90 minutes
 HAND_OFF_AFTER = 80 * 60
+TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")  # whose comments count on a public repository
 TIME_UP = "the Sandbox reached its time limit; Continue to carry on in a new one"
 # what begins a new stretch of work, with its own resumes
 _NEW_WORK = ("continued", "followup")
@@ -94,7 +95,7 @@ class TaskService:
         """Ask for more work on a Task's pull request; it arrives there as further commits."""
         self._activate()
         task = self.task(task_id)
-        if task["status"] in (*_ACTIVE, "paused") or not task["pull_request"]:
+        if task["status"] in (*_ACTIVE, "paused") or not task["pull_requests"]:
             raise ValueError(f"Task {task_id} has no pull request to follow up, or is not at rest")
         if not message.strip():
             raise ValueError("say what the follow-up should do")
@@ -373,7 +374,8 @@ class TaskService:
         patch = [e for e in events if e["type"] == "changes"][-1]["patch"]
         commit = [e for e in events if e["type"] == "sandbox_ready"][-1]["commit"]
         url = self._open(task_id, submitted["repo"], commit, submitted["request"],
-                         f"Unfinished work.\n\n{task['reason']}", patch, draft=True)
+                         f"Unfinished work.\n\n{task['reason']}", patch, draft=True,
+                         branch=self._branch(task_id, submitted["repo"], events))
         added, removed = changes.size(patch)
         self._finish(task_id, "draft_opened", pull_request=url, draft_available=False, added=added, removed=removed)
         return url
@@ -475,18 +477,18 @@ class TaskService:
         repo, request = events[0]["repo"], events[0]["request"]
         followups = [e for e in events if e["type"] == "followup"]
         since = loop.since_followup(events)
-        branch = f"agent/{task_id}" if followups else None
         earlier = [e for e in since if e["type"] == "sandbox_ready"]
+        clone = self._approach(task_id, repo, events, followups, self.log)
         try:
-            with self.github.checkout(repo, branch) as source:
+            with self.github.checkout(repo, clone) as source:
                 sandbox.upload(source)
         except (ValueError, loop.Interrupted):  # a repository named wrongly stays wrong
             raise
         except Exception as error:
             raise loop.Interrupted(f"{type(error).__name__}: {error}") from None
-        if earlier:  # the repository may have moved on since the work began
-            git(sandbox, f"checkout -q {earlier[0]['commit']}")
         start = git(sandbox, "rev-parse HEAD").strip()
+        events = self.events(task_id)
+        pr_branch = self._branch(task_id, repo, events)
         self._set_up(task_id, sandbox)
         git(sandbox, "add -A")
         base = git(sandbox, "write-tree").strip()
@@ -494,14 +496,15 @@ class TaskService:
         self._read_notes(task_id, sandbox, events)
         testing = Testing(task_id, self.log, sandbox, base, start)
         testing.recall(events)
+        carried = self._carry(events, repo)
+        if carried:
+            testing.saved = carried
+        moved = bool(earlier) and earlier[0]["commit"] != start
+        if moved:
+            testing.outdated = True  # the baseline was measured on other code
         testing.use_repository_script()
         testing.measure_again()
-        try:
-            testing.restore_changes()
-        except loop.NeedsPerson:
-            if earlier or not followups:
-                raise
-            testing.drop_changes()  # left by earlier work, and the branch has since moved
+        self._restore(task_id, testing, self.log, followups, earlier, moved or bool(carried))
 
         def save_work():
             testing.remove_check_tests()
@@ -540,12 +543,14 @@ class TaskService:
         left = changes.unreviewed(loop.since_followup(self.events(task_id)), testing.patch)
         if left:
             body += "\n\n## Not reviewed\n" + "\n".join(f"- {path} (+{add} −{gone})" for path, add, gone in left)
+        if not clone:
+            self._check_head(task_id, repo, start)
         try:
-            if followups:
+            if clone:
                 message = f"{_title(followups[-1]['text'])}\n\n{body}"
-                url = self.github.push(repo, branch, commit=start, message=message, patch=testing.patch)
+                url = self.github.push(repo, clone, commit=start, message=message, patch=testing.patch)
             else:
-                url = self._open(task_id, repo, start, request, body, testing.patch)
+                url = self._open(task_id, repo, start, request, body, testing.patch, branch=pr_branch)
         except Exception as error:  # the work is saved: as a draft, or for the next follow-up
             self._finish(task_id, "failed", reason=f"{type(error).__name__}: {error}",
                          draft_available=not followups)
@@ -558,37 +563,38 @@ class TaskService:
         request = events[0]["request"]
         followups = [e for e in events if e["type"] == "followup"]
         since = loop.since_followup(events)
-        branch = f"agent/{task_id}"
-        has_pr = {e["repo"] for e in events if e["type"] == "pr_opened"}
+        clones, pr_branches = {}, {}
         parts, resumed = [], False
         for repo, folder in repos.of(events[0]):
             log = repos.Tagged(self.log, repo)
             earlier = [e for e in since if e["type"] == "sandbox_ready" and e.get("repo") == repo]
+            clones[repo] = self._approach(task_id, repo, events, followups, log)
             try:
-                with self.github.checkout(repo, branch if followups and repo in has_pr else None) as source:
+                with self.github.checkout(repo, clones[repo]) as source:
                     sandbox.upload(source, into=folder)
             except (ValueError, loop.Interrupted):
                 raise
             except Exception as error:
                 raise loop.Interrupted(f"{type(error).__name__}: {error}") from None
             box = repos.Folder(sandbox, folder)
-            if earlier:
-                git(box, f"checkout -q {earlier[0]['commit']}")
             start = git(box, "rev-parse HEAD").strip()
+            now = self.events(task_id)
+            pr_branches[repo] = self._branch(task_id, repo, now)
             self._set_up(task_id, box, log)
             git(box, "add -A")
             base = git(box, "write-tree").strip()
             log.append(task_id, "sandbox_ready", base=base, commit=start)
             testing = Testing(task_id, log, box, base, start)
             testing.recall(repos.events_of(events, repo))
+            carried = self._carry(now, repo)
+            if carried:
+                testing.saved = carried
+            moved = bool(earlier) and earlier[0]["commit"] != start
+            if moved:
+                testing.outdated = True
             testing.use_repository_script()
             testing.measure_again()
-            try:
-                testing.restore_changes()
-            except loop.NeedsPerson:
-                if earlier or not followups:
-                    raise
-                testing.drop_changes()
+            self._restore(task_id, testing, log, followups, earlier, moved or bool(carried))
             parts.append(repos.Part(repo, folder, box, start, base, testing))
             resumed = resumed or bool(earlier)
         self._read_notes(task_id, parts[0].box, events)
@@ -638,18 +644,21 @@ class TaskService:
             for part in changed:
                 if delivered.get(part.repo) == part.testing.patch:
                     continue
+                if not clones[part.repo] and part.repo not in delivered:
+                    self._check_head(task_id, part.repo, part.start)
                 body = f"{final_reply}\n\n{part.testing.report}"
                 left = changes.unreviewed(repos.in_folder(loop.since_followup(self.events(task_id)), part.folder),
                                           part.testing.patch)
                 if left:
                     body += "\n\n## Not reviewed\n" + "\n".join(f"- {path} (+{a} −{r})" for path, a, r in left)
                 try:
-                    if followups and part.repo in has_pr and part.repo not in delivered:
+                    if clones[part.repo] and part.repo not in delivered:
                         message = f"{_title(followups[-1]['text'])}\n\n{body}"
-                        url = self.github.push(part.repo, branch, commit=part.start, message=message,
+                        url = self.github.push(part.repo, clones[part.repo], commit=part.start, message=message,
                                                patch=part.testing.patch)
                     else:  # opening again for the same branch updates that pull request
-                        url = self._open(task_id, part.repo, part.start, request, body, part.testing.patch)
+                        url = self._open(task_id, part.repo, part.start, request, body, part.testing.patch,
+                                         branch=pr_branches[part.repo])
                 except Exception as error:
                     kind = _failure(error)
                     if kind == "person":
@@ -660,7 +669,8 @@ class TaskService:
                     continue
                 delivered[part.repo] = part.testing.patch
                 added, removed = changes.size(part.testing.patch)
-                self.log.append(task_id, "pr_opened", repo=part.repo, pull_request=url, added=added, removed=removed)
+                self.log.append(task_id, "pr_opened", repo=part.repo, pull_request=url, added=added, removed=removed,
+                                branch=pr_branches[part.repo])
             if not failures:
                 self._relate(task_id)
                 self._finish(task_id, "pull_request_opened")
@@ -720,9 +730,86 @@ class TaskService:
         # a patch touching what setup changed would not apply to the repository
         return not _clash(sandbox, start, base)
 
-    def _open(self, task_id, repo, commit, request, body, patch, draft=False):
+    def _branch(self, task_id, repo, events):
+        """The branch for a repository's pull request; a new one each time an earlier one was merged or closed."""
+        renewed = sum(e["type"] == "renewed" and e.get("repo", events[0]["repo"]) == repo for e in events)
+        return f"agent/{task_id}" + (f"-{renewed + 1}" if renewed else "")
+
+    def _has_pr(self, events, repo):
+        """Whether a pull request was opened for the repository's present branch."""
+        primary = events[0]["repo"]
+        last = max((i for i, e in enumerate(events) if e["type"] == "renewed"
+                    and e.get("repo", primary) == repo), default=-1)
+        for e in events[last + 1:]:
+            if e["type"] == "pr_opened" and e["repo"] == repo:
+                return True
+            if e["type"] == "finished" and e.get("pull_request") and repo == primary:
+                return True
+        return False
+
+    def _approach(self, task_id, repo, events, followups, log):
+        """The branch to clone for a repository, or None for its latest default branch.
+
+        An open pull request's branch is carried on. A merged or closed one is left behind: the work starts again
+        from the latest code, on a new branch, and a closed one's changes and comments come along."""
+        if not followups or not self._has_pr(events, repo) or not hasattr(self.github, "pull_request_info"):
+            return None
+        branch = self._branch(task_id, repo, events)
+        info = self.github.pull_request_info(repo, branch)
+        if info["state"] in ("open", "closed"):
+            self._read_comments(task_id, log, info)
+        if info["state"] == "open":
+            return branch
+        log.append(task_id, "renewed", state=info["state"] or "gone")
+        return None
+
+    def _read_comments(self, task_id, log, info):
+        trusted = [c for c in info["comments"]
+                   if not c["bot"] and (info["private"] or c["association"] in TRUSTED)]
+        if info["comments"]:
+            log.append(task_id, "comments", skipped=len(info["comments"]) - len(trusted),
+                       items=[{"kind": c["kind"], "author": c["author"], "text": c["text"][:2000]}
+                              for c in trusted[-30:]])
+
+    def _carry(self, events, repo):
+        """The changes of a closed pull request, to be applied to the latest code, until new ones are saved."""
+        primary = events[0]["repo"]
+        renewed = [i for i, e in enumerate(events) if e["type"] == "renewed" and e.get("repo", primary) == repo]
+        if not renewed or events[renewed[-1]]["state"] == "merged":
+            return ""
+        if any(e["type"] == "checkpoint" and e.get("repo", primary) == repo for e in events[renewed[-1]:]):
+            return ""
+        patches = [e["patch"] for e in events[:renewed[-1]] if e["type"] == "changes" and e.get("repo", primary) == repo]
+        return patches[-1] if patches else ""
+
+    def _check_head(self, task_id, repo, start):
+        """The version check: if the repository moved while the work was being done, start again from its latest code."""
+        head = self._head(repo)
+        if head and head != start:
+            self.log.append(task_id, "base_moved", repo=repo, was=start, now=head)
+            raise loop.Interrupted(f"{repo} changed while the work was being finished: starting again from its latest code")
+
+    def _head(self, repo):
+        try:
+            return self.github.head(repo) if hasattr(self.github, "head") else None
+        except Exception:  # the check is a safeguard; the pull request is still made without it
+            return None
+
+    def _restore(self, task_id, testing, log, followups, earlier, moved):
+        """Put the saved changes back; if the code moved so that they no longer apply, drop them and say so."""
+        try:
+            testing.restore_changes()
+        except loop.NeedsPerson:
+            if not (moved or (followups and not earlier)):
+                raise
+            testing.drop_changes()
+            if earlier:  # the agent has said it is done: it must be asked again
+                log.append(task_id, "feedback", text="Your earlier changes no longer apply to the latest code of "
+                           "this repository. Look at what is missing and make the changes again.")
+
+    def _open(self, task_id, repo, commit, request, body, patch, draft=False, branch=None):
         return self.github.open_pull_request(
-            repo, branch=f"agent/{task_id}", commit=commit, title=_title(request), body=body, patch=patch,
+            repo, branch=branch or f"agent/{task_id}", commit=commit, title=_title(request), body=body, patch=patch,
             draft=draft)
 
     def _read_notes(self, task_id, sandbox, events):

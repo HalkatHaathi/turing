@@ -47,6 +47,7 @@ class GitHubAppTest(unittest.TestCase):
         self.requests = []
         self.refuse_drafts = False
         self.failures, self.existing = 0, []
+        self.pulls, self.more = None, {}  # what to answer for pull requests of any state, and for other paths
         test = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -60,9 +61,12 @@ class GitHubAppTest(unittest.TestCase):
                     "/repos/me/project": (200, {"default_branch": "trunk"}),
                     "/repos/me/project/pulls": (201, {"html_url": "https://github.test/me/project/pull/1"}),
                 }
+                routes["/repos/me/project/branches/trunk"] = (200, {"commit": {"sha": test.trunk()}})
                 status, answer = routes.get(self.path, (404, {"message": "Not Found"}))
+                if self.path in test.more:
+                    status, answer = 200, test.more[self.path]
                 if self.path.startswith("/repos/me/project/pulls?"):
-                    status, answer = 200, test.existing
+                    status, answer = 200, test.pulls if test.pulls is not None and "state=all" in self.path else test.existing
                 if self.command == "POST" and self.path.endswith("/pulls") and test.failures:
                     test.failures -= 1
                     status, answer = 502, {"message": "Bad Gateway"}
@@ -85,6 +89,35 @@ class GitHubAppTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.github = GitHubApp("1234", self.key, api_url=f"http://127.0.0.1:{server.server_port}",
                                 git_url=f"file://{self.tmp}/remotes")
+
+    def trunk(self):
+        return git(self.remote, "rev-parse", "trunk").strip()
+
+    def test_the_head_and_the_state_of_a_pull_request_are_read_from_github(self):
+        self.assertEqual(self.github.head("me/project"), self.trunk())
+        self.pulls = []
+        self.assertEqual(self.github.pull_request_info("me/project", "agent/x")["state"], None)
+        pr = {"html_url": "https://github.test/me/project/pull/7", "number": 7}
+        for given, state in (({"state": "open"}, "open"), ({"state": "closed", "merged_at": "2026-01-01"}, "merged"),
+                             ({"state": "closed", "merged_at": None}, "closed")):
+            self.pulls = [{**pr, **given}]
+            self.assertEqual(self.github.pull_request_info("me/project", "agent/x")["state"], state)
+
+    def test_comments_of_all_three_kinds_are_read_with_who_wrote_them(self):
+        self.pulls = [{"html_url": "https://github.test/me/project/pull/7", "number": 7, "state": "closed"}]
+        person = {"login": "ann", "type": "User"}
+        self.more = {
+            "/repos/me/project/issues/7/comments": [{"body": "talk", "user": person, "author_association": "MEMBER"}],
+            "/repos/me/project/pulls/7/comments": [{"body": "line", "user": {"login": "ci[bot]", "type": "Bot"},
+                                                      "author_association": "NONE"}],
+            "/repos/me/project/pulls/7/commits": [{"sha": "abc"}],
+            "/repos/me/project/commits/abc/comments": [{"body": "on the commit", "user": person,
+                                                        "author_association": "OWNER"}],
+        }
+        info = self.github.pull_request_info("me/project", "agent/x")
+        self.assertEqual([(c["kind"], c["author"], c["bot"]) for c in info["comments"]],
+                         [("conversation", "ann", False), ("review", "ci[bot]", True), ("commit", "ann", False)])
+        self.assertFalse(info["private"])
 
     def run_task(self, *replies, repo="me/project"):
         service = TaskService(self.tmp / "events.db", ScriptedProvider([NO_TESTS, *replies]),
@@ -131,13 +164,13 @@ class GitHubAppTest(unittest.TestCase):
         self.assertNotIn(TOKEN, recorded)
         self.assertNotIn("extraheader", recorded.lower())
 
-    def test_the_pull_request_builds_on_the_commit_the_agent_saw(self):
-        original = git(self.remote, "rev-parse", "trunk").strip()
+    def test_a_repository_that_moved_meanwhile_gets_the_pull_request_on_its_latest_commit(self):
         move = f"cd {self.seed} && echo other > other.txt && git add -A && " \
                f"git -c user.name=t -c user.email=t@example.test commit -qm later && git push -q {self.remote} trunk"
         _, task_id, task = self.run_task(call("run_command", command=move), self.CHANGE, say("done"))
         self.assertEqual(task["status"], "pull_request_opened", task)
-        self.assertEqual(git(self.remote, "rev-parse", f"agent/{task_id}~1").strip(), original)
+        self.assertEqual(git(self.remote, "rev-parse", f"agent/{task_id}~1").strip(), self.trunk())
+        self.assertEqual(git(self.remote, "show", f"agent/{task_id}:other.txt"), "other\n")
 
     def test_a_repository_without_the_app_fails_clearly(self):
         _, _, task = self.run_task(say("done"), repo="me/elsewhere")
@@ -216,10 +249,11 @@ class GitHubAppTest(unittest.TestCase):
         self.assertEqual(git(self.remote, "show", f"agent/{task_id}:greeting.txt"), "hello world\n")
         self.assertEqual(sum(r[0] == "POST" and r[1].endswith("/pulls") for r in self.requests), 1)
 
-    def test_a_follow_up_on_a_closed_pull_request_is_refused_before_any_work(self):
-        _, task = self.follow_up(before=lambda: self.existing.clear())
-        self.assertEqual(task["status"], "failed", task)
-        self.assertIn("no longer open", task["reason"])
+    def test_a_follow_up_on_a_closed_pull_request_starts_again_from_the_latest_code_on_a_new_branch(self):
+        task_id, task = self.follow_up(before=lambda: self.existing.clear())
+        self.assertEqual(task["status"], "pull_request_opened", task)
+        self.assertEqual(git(self.remote, "show", f"agent/{task_id}-2:more.txt"), "more\n")
+        self.assertEqual(git(self.remote, "show", f"agent/{task_id}-2:greeting.txt"), "hello world\n")  # carried over
 
     def test_a_follow_up_push_never_overwrites_commits_added_meanwhile(self):
         self.open(branch="agent/y")

@@ -146,9 +146,24 @@ class RecordingGitHub:
 
     def __init__(self):
         self.pull_requests, self.pushes = [], []
+        self.states = {}  # (repository, branch) -> "open", "merged" or "closed", where a test says so
+        self.comment_list = {}  # (repository, branch) -> comments as GitHub reports them
+        self.private = set()  # repositories that are private
+        self.moves = []  # callables, each run the next time a repository's head is asked for: others pushing
         self.refuse_open = {}  # repository -> errors to raise, one for each of its next pull requests
         self.not_installed = set()  # repositories the App is pretended not to be installed on
         self._remotes = {}  # repo -> scratch bare repository holding the branches
+
+    def pull_request_info(self, repo, branch):
+        """{state, private, comments} for the pull request of a branch; state is None where there is none."""
+        known = any(p["repo"] == repo and p["branch"] == branch for p in self.pull_requests)
+        state = self.states.get((repo, branch), "open" if known else None)
+        return {"state": state, "private": repo in self.private, "comments": self.comment_list.get((repo, branch), [])}
+
+    def head(self, repo):
+        if self.moves:
+            self.moves.pop(0)()
+        return _git("rev-parse", "HEAD", cwd=repo)
 
     def missing_installations(self, repos):
         return [repo for repo in repos if repo in self.not_installed]
@@ -190,6 +205,8 @@ class RecordingGitHub:
             self._remotes[repo] = tempfile.mkdtemp()
             weakref.finalize(self, shutil.rmtree, self._remotes[repo], True)
             _git("clone", "-q", "--bare", "--no-hardlinks", "--", repo, self._remotes[repo])
+        # what others have pushed to the repository since; a branch, so that clones below carry the commits
+        _git("fetch", "-q", repo, "+HEAD:refs/heads/upstream-head", cwd=self._remotes[repo])
         with tempfile.TemporaryDirectory() as tmp:
             _git("clone", "-q", "--no-checkout", self._remotes[repo], tmp)
             _git("read-tree", parent, cwd=tmp)

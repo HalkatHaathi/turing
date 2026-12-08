@@ -80,6 +80,47 @@ class GitHubApp:
             request.update(draft=False, title=f"[Draft] {title}")
             return self._api("POST", f"/repos/{repo}/pulls", token, request)["html_url"]
 
+    def head(self, repo):
+        """The commit the default branch is at now."""
+        token = self._token(repo)
+        default = self._api("GET", f"/repos/{repo}", token)["default_branch"]
+        return self._api("GET", f"/repos/{repo}/branches/{urllib.parse.quote(default, safe='')}", token)["commit"]["sha"]
+
+    def pull_request_info(self, repo, branch):
+        """{state, private, comments} of the pull request for a branch: state is open, merged, closed or None."""
+        token = self._token(repo)
+        private = bool(self._api("GET", f"/repos/{repo}", token).get("private"))
+        head = urllib.parse.quote(f"{repo.split('/')[0]}:{branch}", safe="")
+        found = self._api("GET", f"/repos/{repo}/pulls?head={head}&state=all", token)
+        if not found:
+            return {"state": None, "private": private, "comments": []}
+        pr = next((p for p in found if p.get("state", "open") == "open"), found[0])
+        state = "open" if pr.get("state", "open") == "open" else "merged" if pr.get("merged_at") else "closed"
+        number = pr.get("number") or int(re.search(r"/pull/(\d+)", pr["html_url"]).group(1))
+        comments = []
+
+        def read(kind, path):
+            try:
+                for c in self._api("GET", path, token):
+                    user = c.get("user") or {}
+                    if (c.get("body") or "").strip():
+                        comments.append({"kind": kind, "author": user.get("login", "unknown"), "text": c["body"],
+                                         "association": c.get("author_association", "NONE"),
+                                         "bot": user.get("type") == "Bot" or user.get("login", "").endswith("[bot]")})
+            except _Refused:  # the comments are help for the agent, not something the work depends on
+                return []
+            return None
+
+        read("conversation", f"/repos/{repo}/issues/{number}/comments")
+        read("review", f"/repos/{repo}/pulls/{number}/comments")
+        read("review", f"/repos/{repo}/pulls/{number}/reviews")
+        try:
+            for commit in self._api("GET", f"/repos/{repo}/pulls/{number}/commits", token)[:20]:
+                read("commit", f"/repos/{repo}/commits/{commit['sha']}/comments")
+        except _Refused:
+            pass
+        return {"state": state, "private": private, "comments": comments}
+
     def relate(self, repo, url, others):
         """List the other pull requests of one Task in this one's description, replacing an earlier list."""
         token = self._token(repo)

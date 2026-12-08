@@ -41,6 +41,9 @@ export function steps(events: Ev[]): Step[] {
     else if (e.type === "approval") note(e.allow ? "Approved" : "Rejected");
     else if (e.type === "provider_switched") note(`Switched to ${e.name}`);
     else if (e.type === "stop_requested") note("Stop requested");
+    else if (e.type === "comments") note(`${(e.items as unknown[]).length} comments on the pull request passed to the agent${e.skipped ? `, ${e.skipped} not (bots, or people without write access to a public repository)` : ""}`);
+    else if (e.type === "base_moved") note("The repository changed meanwhile: starting again from its latest code");
+    else if (e.type === "renewed") note(`The earlier pull request was ${e.state === "merged" ? "merged" : "closed"}: working from the latest code on a new branch`);
     else if (e.type === "interrupted") note(e.reason ?? "Interrupted");
     else if (e.type === "feedback") note(e.text ?? "");
     else if (e.type === "finished" && e.reason) note(e.reason);
