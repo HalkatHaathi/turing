@@ -5,8 +5,20 @@ A tool for a small team: hand it a repository and a task, watch it work, get a p
 ## Language
 
 **Task**:
-A plain-text request against one GitHub repository, whose intended outcome is a pull request.
+A plain-text request against a **Primary repository** and any **Attached repositories**, whose intended outcome is a pull request in each repository it changes.
 _Avoid_: Job, ticket, prompt
+
+**Primary repository**:
+The repository a **Task** is about: its title, follow-ups and status come from it.
+_Avoid_: Main repo, root repo
+
+**Attached repository**:
+A further repository a person adds to a **Task**. The agent can read and change it like the **Primary repository**, and it gets its own pull request only if it changed.
+_Avoid_: Extra repo, linked repo, dependency
+
+**Base**:
+The commit of a repository that a **Task**'s changes were made on. It is compared with the repository's current head before anything is pushed.
+_Avoid_: Snapshot, version
 
 **Agent loop**:
 Our own cycle of model calls, tool use and context management that carries out a **Task**.

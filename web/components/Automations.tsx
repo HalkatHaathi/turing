@@ -13,7 +13,7 @@ const every = (m: number) => m === 60 ? "Every hour" : m === 1440 ? "Every day" 
 
 export default function Automations() {
   const [list, setList] = useState<Automation[] | null>(null), [providers, setProviders] = useState<Provider[]>([]);
-  const [form, setForm] = useState({ name: "", repo: "", request: "", every: "day", provider: "" });
+  const [form, setForm] = useState({ name: "", repo: "", request: "", every: "day", provider: "", attach: "" });
   const [error, setError] = useState("");
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => setForm({ ...form, [k]: e.target.value });
   useEffect(() => {
@@ -22,7 +22,7 @@ export default function Automations() {
   }, []);
   const create = async (e: React.FormEvent) => {
     e.preventDefault(); setError("");
-    try { await call("POST", "/api/automations", form); setList(await call<Automation[]>("GET", "/api/automations")); setForm({ ...form, name: "", request: "" }); }
+    try { await call("POST", "/api/automations", { ...form, attach: form.attach.split(/[\s,]+/).filter(Boolean) }); setList(await call<Automation[]>("GET", "/api/automations")); setForm({ ...form, name: "", request: "" }); }
     catch (x) { setError((x as Error).message); }
   };
   const remove = async (id: string) => setList(await call<Automation[]>("POST", `/api/automations/${id}/remove`, {}));
@@ -36,7 +36,7 @@ export default function Automations() {
           {list === null ? <li className="px-4 py-3 text-faint">Loading…</li> : list.length === 0 ? <li className="px-4 py-4 text-dim">None yet. Pick one below or write your own.</li>
             : list.map((a) => (
               <li key={a.id} className="flex items-center gap-4 px-4 py-3">
-                <span className="min-w-0 flex-1"><span className="block truncate font-medium">{a.name}</span><span className="block truncate text-xs text-faint">{every(a.every_minutes)} · {a.repo}</span></span>
+                <span className="min-w-0 flex-1"><span className="block truncate font-medium">{a.name}</span><span className="block truncate text-xs text-faint">{every(a.every_minutes)} · {a.repo}{a.attach.length ? ` + ${a.attach.length} attached` : ""}</span></span>
                 <button aria-label={`Remove ${a.name}`} onClick={() => remove(a.id)} className="rounded-lg p-2 text-dim hover:text-bad"><Trash2 size={16} /></button>
               </li>))}
         </ul>
@@ -52,6 +52,7 @@ export default function Automations() {
         <form onSubmit={create} className="grid gap-3 sm:grid-cols-2">
           <input className={field} aria-label="Name" placeholder="Name" value={form.name} onChange={set("name")} required />
           <input className={field} aria-label="Repository" placeholder="owner/name" value={form.repo} onChange={set("repo")} required />
+          <input className={`${field} sm:col-span-2`} aria-label="Attached repositories" placeholder="Attached repositories (names, optional)" value={form.attach} onChange={set("attach")} />
           <textarea className={`${field} min-h-24 resize-y sm:col-span-2`} aria-label="Request" placeholder="What should each session do?" value={form.request} onChange={set("request")} required />
           <select className={field} aria-label="How often" value={form.every} onChange={set("every")}><option value="hour">Every hour</option><option value="day">Every day</option><option value="week">Every week</option></select>
           <select className={field} aria-label="Model" value={form.provider} onChange={set("provider")}>{providers.map((p) => <option key={p.name} value={p.name}>{p.name} · {p.model}</option>)}</select>

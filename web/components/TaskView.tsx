@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUp, Eye, GitPullRequest, Square, TerminalSquare, ShieldAlert } from "lucide-react";
-import { call, Edit, Ev, line, LIVE, prNumber, Provider, Task, title } from "@/lib/api";
+import { call, Edit, Ev, line, LIVE, numberOf, prNumber, Provider, shortName, Task, title } from "@/lib/api";
 import { Button, field, Problem, ToneDot, toneText } from "./bits";
 import Diff from "./Diff";
 
@@ -117,7 +117,7 @@ export default function TaskView({ id }: { id: string }) {
   const chat = list.filter((x) => x.kind === "you" || x.kind === "agent" || x.kind === "note");
   const work = list.filter((x) => x.kind === "run" || x.kind === "edits");
   const tabs = [["worklog", "Worklog"], ["changes", `Changes${task.added + task.removed ? ` +${task.added} −${task.removed}` : ""}`],
-    ...(task.pull_request ? [["pr", `PR${prNumber(task) ? " #" + prNumber(task) : ""}`]] : []),
+    ...(task.pull_requests.length ? [["pr", task.pull_requests.length > 1 ? `${task.pull_requests.length} PRs` : `PR${prNumber(task) ? " #" + prNumber(task) : ""}`]] : []),
     ...(task.editor ? [["editor", "Editor"]] : []), ...(task.watch ? [["browser", "Browser"]] : [])];
   const current = tabs.some(([k]) => k === tab) ? tab : "worklog";
   const link = "inline-flex h-8 items-center gap-1.5 rounded-full bg-raised px-3 text-[13px] hover:bg-line";
@@ -129,7 +129,7 @@ export default function TaskView({ id }: { id: string }) {
           <h1 className="truncate text-base font-semibold">{title(task)}</h1>
           <p className={`flex items-center gap-1.5 text-xs ${toneText[l.tone]}`}><ToneDot tone={l.tone} />{l.text}<span className="text-faint">· {task.repo}</span></p>
         </div>
-        {task.pull_request && <a href={task.pull_request} target="_blank" rel="noreferrer" className={link}><GitPullRequest size={13} className="text-ok" aria-hidden />{prNumber(task) ? `#${prNumber(task)}` : "Pull request"}</a>}
+        {task.pull_requests.map((p) => <a key={p.url} href={p.url} target="_blank" rel="noreferrer" className={link}><GitPullRequest size={13} className="text-ok" aria-hidden />{task.pull_requests.length > 1 ? `${shortName(p.repo)} ` : ""}{numberOf(p.url) ? `#${numberOf(p.url)}` : "Pull request"}</a>)}
         {live && task.browser && <Button className="h-8 text-[13px]" aria-pressed={task.browser === "person"} onClick={async () => { const take = task.browser !== "person";
           if (await act("browser", { control: take ? "person" : "agent" }) && take) setTab("browser"); }}>{task.browser === "person" ? "Hand browser back" : "Take over browser"}</Button>}
         {live && <>
@@ -155,15 +155,15 @@ export default function TaskView({ id }: { id: string }) {
                   <p className="mb-3 text-dim">{task.pending_approval.reason}</p>
                   <div className="flex gap-2"><Button primary onClick={() => act("approve", { allow: true })}>Approve</Button><Button onClick={() => act("approve", { allow: false })}>Reject</Button></div>
                 </div>)}
-              {task.pull_request && (
-                <a href={task.pull_request} target="_blank" rel="noreferrer" className="flex items-center gap-3 rounded-xl bg-surface p-4 hover:bg-raised">
-                  <GitPullRequest size={18} className="text-ok" aria-hidden /><span className="min-w-0 flex-1"><span className="block font-medium">Pull request{prNumber(task) ? ` #${prNumber(task)}` : ""}</span><span className="block truncate text-dim">{task.pull_request}</span></span>
-                  <span className="text-xs tabular-nums"><span className="text-ok">+{task.added}</span> <span className="text-bad">−{task.removed}</span></span>
-                </a>)}
+              {task.pull_requests.map((p) => (
+                <a key={p.url} href={p.url} target="_blank" rel="noreferrer" className="flex items-center gap-3 rounded-xl bg-surface p-4 hover:bg-raised">
+                  <GitPullRequest size={18} className="text-ok" aria-hidden /><span className="min-w-0 flex-1"><span className="block font-medium">{task.pull_requests.length > 1 ? `${shortName(p.repo)} ` : "Pull request "}{numberOf(p.url) ? `#${numberOf(p.url)}` : ""}</span><span className="block truncate text-dim">{p.url}</span></span>
+                  <span className="text-xs tabular-nums"><span className="text-ok">+{p.added}</span> <span className="text-bad">−{p.removed}</span></span>
+                </a>))}
               <div ref={end} />
             </div>
           </div>
-          {(live || task.status === "paused" || (finished && task.pull_request)) && (
+          {(live || task.status === "paused" || (finished && task.pull_requests.length > 0)) && (
             <footer className="border-t border-line px-5 py-4">
               <div className="mx-auto flex max-w-2xl flex-col gap-3">
                 <Problem text={error} />
@@ -197,8 +197,10 @@ export default function TaskView({ id }: { id: string }) {
             {current === "worklog" && (work.length === 0 ? <p className="p-6 text-dim">Nothing done yet. Commands and edits appear here as the agent works.</p>
               : <div className="flex flex-col gap-3 p-4">{work.map((s) => s.kind === "run" ? <Run key={s.key} s={s} /> : <Edits key={s.key} s={s} live={live} act={act} />)}</div>)}
             {current === "changes" && <Diff id={id} version={`${task.updated}`} />}
-            {current === "pr" && task.pull_request && <div className="p-6"><a href={task.pull_request} target="_blank" rel="noreferrer" className={link}>Open on GitHub</a>
-              <p className="mt-4 text-dim">{task.added + task.removed ? `+${task.added} −${task.removed} lines` : ""}</p></div>}
+            {current === "pr" && <ul className="flex flex-col gap-3 p-6">{task.pull_requests.map((p) => (
+              <li key={p.url} className="flex items-center gap-4"><span className="min-w-0 flex-1 truncate">{p.repo}</span>
+                <span className="text-xs tabular-nums"><span className="text-ok">+{p.added}</span> <span className="text-bad">−{p.removed}</span></span>
+                <a href={p.url} target="_blank" rel="noreferrer" className={link}>Open on GitHub</a></li>))}</ul>}
             {current === "editor" && <iframe title="Editor" src={`/editor/${task.id}/`} className="h-full w-full border-0" />}
             {current === "browser" && <iframe title="Browser" src={`/browser/${task.id}/`} className="h-full w-full border-0" />}
           </div>

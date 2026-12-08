@@ -15,6 +15,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from . import repos
 from .automations import EVERY
 
 IDENTITY = "Tailscale-User-Login"
@@ -29,6 +30,18 @@ _CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 
 def is_github_repo(repo):
     # anything else could be a path on this machine, which the Sandbox would be given
     return bool(_REPO.fullmatch(repo)) and not repo.startswith(".") and ".." not in repo
+
+
+def _attached(repo, attach, repo_ok):
+    """Full names of the attached repositories (given as names, or owner/name of the same owner), or None if wrong."""
+    if attach in (None, []):
+        return []
+    owner = repo.split("/")[0]
+    if not isinstance(attach, list) or not all(isinstance(a, str) for a in attach):
+        return None
+    full = [a.strip() if "/" in a else f"{owner}/{a.strip()}" for a in attach]
+    ok = all(is_github_repo(f) and f.split("/")[0] == owner and repo_ok(f) for f in full)
+    return full if ok else None
 
 
 def _public(event):
@@ -202,7 +215,8 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                     return self.send(200, {**task, "editor": task["creator"] == person and service.has_editor(parts[2]),
                                            "watch": task["creator"] == person and service.has_viewer(parts[2])})
                 if parts[3] == "changes":
-                    return self.send(200, {"patch": service.changes(parts[2])})
+                    return self.send(200, {"patch": service.changes(parts[2]),
+                                           "repos": service.changes_by_repo(parts[2])})
                 if parts[3] == "events":
                     seen = urllib.parse.parse_qs(url.query).get("after", ["0"])[0]
                     after = int(seen) if seen.isdigit() else 0
@@ -268,8 +282,15 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                     named = body.get("provider")
                     if service.providers and not isinstance(named, str):
                         return self.send(400, {"error": "choose one of your Providers"})
+                    attach = _attached(repo.strip(), body.get("attach"), repo_ok)
+                    if attach is None:
+                        return self.send(400, {"error": "attach repositories of the same owner, as names"})
+                    try:
+                        repos.plan(repo.strip(), attach)
+                    except ValueError as error:
+                        return self.send(400, {"error": str(error)})
                     auto = service.automations.add(person, name.strip(), repo.strip(), request, minutes, time.time(),
-                                                   provider=named, review=body.get("review") is True)
+                                                   provider=named, review=body.get("review") is True, attach=attach)
                     return self.send(201, {"id": auto})
                 if parts[:2] == ["api", "automations"] and len(parts) == 4 and parts[3] == "remove":
                     if not service.automations.remove(person, parts[2]):
@@ -283,11 +304,14 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                     named = body.get("provider")
                     if service.providers and not isinstance(named, str):
                         return self.send(400, {"error": "choose one of your Providers"})
+                    attach = _attached(repo.strip(), body.get("attach"), repo_ok)
+                    if attach is None:
+                        return self.send(400, {"error": "attach repositories of the same owner, as names"})
                     try:
                         return self.send(201, {"id": service.submit(repo.strip(), request, wait=False,
                                                                     creator=person, provider=named,
                                                                     review=body.get("review") is True,
-                                                                    ask=body.get("ask") is True)})
+                                                                    ask=body.get("ask") is True, attach=attach)})
                     except ValueError as error:
                         return self.send(400, {"error": str(error)})
                 if parts[:2] == ["api", "tasks"] and len(parts) == 4 and parts[3] in ("follow-up", "resume", "stop", "message",

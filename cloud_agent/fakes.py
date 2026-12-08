@@ -96,8 +96,10 @@ class LocalSandbox:
         self.__dict__.setdefault("_servers", []).append(server)
         return server.server_port, {"X-Editor-Secret": secret}
 
-    def upload(self, source):
-        subprocess.run(["cp", "-R", f"{source}/.", str(self.root)], check=True)
+    def upload(self, source, into=""):
+        target = self.root / into
+        target.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["cp", "-R", f"{source}/.", str(target)], check=True)
 
     def read_file(self, path):
         return self._inside(path).read_bytes().decode()  # bytes keep line endings as they are
@@ -144,7 +146,12 @@ class RecordingGitHub:
 
     def __init__(self):
         self.pull_requests, self.pushes = [], []
+        self.refuse_open = {}  # repository -> errors to raise, one for each of its next pull requests
+        self.not_installed = set()  # repositories the App is pretended not to be installed on
         self._remotes = {}  # repo -> scratch bare repository holding the branches
+
+    def missing_installations(self, repos):
+        return [repo for repo in repos if repo in self.not_installed]
 
     @contextmanager
     def checkout(self, repo, branch=None):
@@ -157,17 +164,26 @@ class RecordingGitHub:
             yield tmp
 
     def open_pull_request(self, repo, branch, commit, title, body, patch, draft=False):
-        url = f"fake://pull/{branch}"
+        if self.refuse_open.get(repo):
+            raise self.refuse_open[repo].pop(0)
+        url = f"fake://pull/{repo.rsplit('/', 1)[-1]}/{branch}"
         self._commit(repo, branch, commit, title, patch)
+        # as GitHub does, opening again for a branch already holding a pull request updates that one
+        self.pull_requests[:] = [p for p in self.pull_requests if not (p["repo"] == repo and p["branch"] == branch)]
         self.pull_requests.append(
             {"url": url, "repo": repo, "branch": branch, "title": title, "body": body, "patch": patch,
              "draft": draft})
         return url
 
+    def relate(self, repo, url, others):
+        for pr in self.pull_requests:
+            if pr["url"] == url:
+                pr["body"] += "\n\n## Related pull requests\n" + "\n".join(f"- {other}" for other in others)
+
     def push(self, repo, branch, commit, message, patch):
         self._commit(repo, branch, commit, message, patch)
         self.pushes.append({"repo": repo, "branch": branch, "message": message, "patch": patch})
-        return f"fake://pull/{branch}"
+        return f"fake://pull/{repo.rsplit('/', 1)[-1]}/{branch}"
 
     def _commit(self, repo, branch, parent, message, patch):
         if repo not in self._remotes:

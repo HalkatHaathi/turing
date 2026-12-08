@@ -218,11 +218,14 @@ class DockerSandbox:
                 time.sleep(1)
             self._vnc = password
 
-    def upload(self, source):
-        self._checked(_docker("cp", f"{source}/.", f"{self.name}:{ROOT}"))
-        self._checked(_docker("exec", self.name, "chown", "-R", "root:root", ROOT))
+    def upload(self, source, into=""):
+        target = f"{ROOT}/{into}" if into else ROOT
+        if into:
+            self._checked(_docker("exec", self.name, "mkdir", "-p", target))
+        self._checked(_docker("cp", f"{source}/.", f"{self.name}:{target}"))
+        self._checked(_docker("exec", self.name, "chown", "-R", "root:root", target))
         # the clone was made on macOS, whose filesystem ignores case; this one does not
-        self._checked(_docker("exec", self.name, "git", "-C", ROOT, "config", "core.ignorecase", "false"))
+        self._checked(_docker("exec", self.name, "git", "-C", target, "config", "core.ignorecase", "false"))
 
     def read_file(self, path):
         data = self._checked(_docker(

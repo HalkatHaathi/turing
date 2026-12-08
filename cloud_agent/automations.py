@@ -1,4 +1,5 @@
 """Scheduled work: a request that is turned into a Task every so often."""
+import json
 import sqlite3
 import uuid
 from contextlib import closing
@@ -13,14 +14,17 @@ class Automations:
                       "name TEXT NOT NULL, repo TEXT NOT NULL, request TEXT NOT NULL, provider TEXT, "
                       "review INTEGER NOT NULL, every_minutes INTEGER NOT NULL, next_run REAL NOT NULL, "
                       "last_task TEXT)")
+        if "attach" not in [row[1] for row in self._execute("PRAGMA table_info(automations)")]:
+            self._execute("ALTER TABLE automations ADD COLUMN attach TEXT NOT NULL DEFAULT '[]'")
 
-    def add(self, creator, name, repo, request, every_minutes, now, provider=None, review=False):
+    def add(self, creator, name, repo, request, every_minutes, now, provider=None, review=False, attach=()):
         if every_minutes < 1:
             raise ValueError("it must run at least every minute")
         auto_id = uuid.uuid4().hex[:10]
-        self._execute("INSERT INTO automations VALUES (?,?,?,?,?,?,?,?,?,NULL)",
+        self._execute("INSERT INTO automations (id, creator, name, repo, request, provider, review, every_minutes, "
+                      "next_run, last_task, attach) VALUES (?,?,?,?,?,?,?,?,?,NULL,?)",
                       (auto_id, creator, name, repo, request, provider, int(review), every_minutes,
-                       now + every_minutes * 60))
+                       now + every_minutes * 60, json.dumps(list(attach))))
         return auto_id
 
     def list(self, creator):
@@ -44,9 +48,9 @@ class Automations:
 
     def _rows(self, where, args=()):
         names = ("id", "creator", "name", "repo", "request", "provider", "review", "every_minutes", "next_run",
-                 "last_task")
+                 "last_task", "attach")
         rows = self._execute(f"SELECT {', '.join(names)} FROM automations {where}", args)
-        return [{**dict(zip(names, row)), "review": bool(row[6])} for row in rows]
+        return [{**dict(zip(names, row)), "review": bool(row[6]), "attach": json.loads(row[10])} for row in rows]
 
     def _execute(self, sql, args=()):
         with closing(sqlite3.connect(self.path)) as db, db:

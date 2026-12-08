@@ -1,16 +1,17 @@
 "use client";
 import { useState } from "react";
 import { ExternalLink, GitPullRequest } from "lucide-react";
-import { ago, prNumber, title, Task } from "@/lib/api";
+import { ago, numberOf, shortName, title, Task } from "@/lib/api";
 import { Button, field, Page, Problem } from "./bits";
 
 export default function Review({ tasks }: { tasks: Task[] }) {
   const [repo, setRepo] = useState(""), [url, setUrl] = useState(""), [error, setError] = useState("");
-  const prs = tasks.filter((t) => t.pull_request && (!repo || t.repo === repo)).sort((a, b) => b.updated - a.updated);
-  const repos = [...new Set(tasks.filter((t) => t.pull_request).map((t) => t.repo))];
+  const all = tasks.flatMap((t) => t.pull_requests.map((p) => ({ t, p }))).sort((a, b) => b.t.updated - a.t.updated);
+  const prs = all.filter(({ p }) => !repo || p.repo === repo);
+  const repos = [...new Set(all.map(({ p }) => p.repo))];
   const groups = [
-    { name: "Waiting for review", rows: prs.filter((t) => t.status !== "draft_opened") },
-    { name: "Drafts", rows: prs.filter((t) => t.status === "draft_opened") },
+    { name: "Waiting for review", rows: prs.filter(({ t }) => t.status !== "draft_opened") },
+    { name: "Drafts", rows: prs.filter(({ t }) => t.status === "draft_opened") },
   ];
   const go = (e: React.FormEvent) => {
     e.preventDefault();
@@ -33,14 +34,14 @@ export default function Review({ tasks }: { tasks: Task[] }) {
         : groups.filter((g) => g.rows.length).map((g) => (
           <section key={g.name} className="mb-8" aria-label={g.name}>
             <h2 className="mb-2 text-xs text-faint">{g.name} <span className="tabular-nums">{g.rows.length}</span></h2>
-            <ul className="divide-y divide-line rounded-2xl bg-surface">{g.rows.map((t) => (
-              <li key={t.id} className="flex items-center gap-4 px-4 py-3">
+            <ul className="divide-y divide-line rounded-2xl bg-surface">{g.rows.map(({ t, p }) => (
+              <li key={p.url} className="flex items-center gap-4 px-4 py-3">
                 <GitPullRequest size={16} className="shrink-0 text-ok" aria-hidden />
                 <a href={`#/tasks/${t.id}`} className="min-w-0 flex-1 hover:underline">
-                  <span className="block truncate">{title(t)} <span className="text-faint">#{prNumber(t)}</span></span>
-                  <span className="block truncate text-xs text-faint">{ago(t.updated)} · {t.creator ?? "agent"} · {t.repo}</span></a>
-                <span className="text-xs tabular-nums"><span className="text-ok">+{t.added}</span> <span className="text-bad">−{t.removed}</span></span>
-                <a href={t.pull_request} target="_blank" rel="noreferrer" aria-label="Open on GitHub" className="rounded-lg p-2 text-dim hover:text-ink"><ExternalLink size={15} /></a>
+                  <span className="block truncate">{title(t)} <span className="text-faint">{t.pull_requests.length > 1 ? `${shortName(p.repo)} ` : ""}#{numberOf(p.url)}</span></span>
+                  <span className="block truncate text-xs text-faint">{ago(t.updated)} · {t.creator ?? "agent"} · {p.repo}</span></a>
+                <span className="text-xs tabular-nums"><span className="text-ok">+{p.added}</span> <span className="text-bad">−{p.removed}</span></span>
+                <a href={p.url} target="_blank" rel="noreferrer" aria-label="Open on GitHub" className="rounded-lg p-2 text-dim hover:text-ink"><ExternalLink size={15} /></a>
               </li>))}</ul>
           </section>))}
     </Page>

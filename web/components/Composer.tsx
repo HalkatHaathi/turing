@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { ArrowUp, Eye } from "lucide-react";
+import { ArrowUp, Eye, X } from "lucide-react";
 import { call, Provider } from "@/lib/api";
 import { Problem } from "./bits";
 
@@ -9,6 +9,13 @@ export default function Composer({ ask, heading, placeholder }: { ask?: boolean;
   const [providers, setProviders] = useState<Provider[] | null>(null);
   const [repo, setRepo] = useState(""), [request, setRequest] = useState(""), [provider, setProvider] = useState("");
   const [review, setReview] = useState(false), [error, setError] = useState(""), [busy, setBusy] = useState(false);
+  const [attach, setAttach] = useState<string[]>([]), [extra, setExtra] = useState("");
+  const owner = repo.split("/")[0];
+  const addExtra = () => {
+    const name = extra.trim().replace(/^.*\//, "");
+    if (extra.includes("/") && extra.split("/")[0] !== owner) return setError(`Attached repositories must belong to ${owner}.`);
+    setError(""); if (name && !attach.includes(name) && name !== repo.split("/")[1]) setAttach([...attach, name]); setExtra("");
+  };
 
   useEffect(() => {
     setRepo(localStorage.getItem("repo") ?? "");
@@ -17,7 +24,7 @@ export default function Composer({ ask, heading, placeholder }: { ask?: boolean;
 
   const send = async () => {
     setBusy(true); setError(""); localStorage.setItem("repo", repo);
-    try { const { id } = await call<{ id: string }>("POST", "/api/tasks", { repo, request, provider, review: ask ? false : review, ask: !!ask }); location.hash = `/tasks/${id}`; }
+    try { const { id } = await call<{ id: string }>("POST", "/api/tasks", { repo, request, provider, review: ask ? false : review, ask: !!ask, attach }); location.hash = `/tasks/${id}`; }
     catch (e) { setError((e as Error).message); setBusy(false); }
   };
   const pill = "h-8 rounded-full bg-raised px-3 text-[13px] text-dim outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-ink";
@@ -37,6 +44,12 @@ export default function Composer({ ask, heading, placeholder }: { ask?: boolean;
             </select>)}
           {!ask && <button type="button" aria-pressed={review} onClick={() => setReview(!review)} title="See each edit as it happens and reject what you do not want"
             className={`${pill} inline-flex items-center gap-1.5 ${review ? "!bg-line !text-ink" : ""}`}><Eye size={13} aria-hidden />Review edits</button>}
+          <input aria-label="Attach repository" value={extra} onChange={(e) => setExtra(e.target.value)} placeholder="attach repo"
+            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addExtra(); } }} onBlur={() => extra && addExtra()}
+            className={`${pill} w-28 placeholder:text-faint`} />
+          {attach.map((a) => (
+            <span key={a} className="inline-flex h-8 items-center gap-1 rounded-full bg-line pl-3 pr-1 text-[13px] text-ink">{a}
+              <button type="button" aria-label={`Detach ${a}`} onClick={() => setAttach(attach.filter((x) => x !== a))} className="grid size-6 place-items-center rounded-full text-dim hover:text-ink"><X size={12} /></button></span>))}
           <button aria-label={ask ? "Ask" : "Start session"} disabled={busy || !provider || !repo.trim() || !request.trim()}
             className="ml-auto grid size-8 place-items-center rounded-full bg-ink text-ground hover:bg-white disabled:opacity-30"><ArrowUp size={16} /></button>
         </div>

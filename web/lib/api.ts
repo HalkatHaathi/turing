@@ -3,8 +3,9 @@ export type Task = {
   mode?: "review" | "auto"; editor?: boolean; watch?: boolean; browser?: "agent" | "person" | null; pull_request?: string; draft_available?: boolean; provider?: string;
   pending_approval?: { id: string; command: string; reason: string } | null;
   created: number; updated: number; kind: "task" | "ask"; added: number; removed: number;
+  attach: string[]; pull_requests: { repo: string; url: string; added: number; removed: number }[];
 };
-export type Automation = { id: string; name: string; repo: string; request: string; every_minutes: number; provider?: string; review: boolean };
+export type Automation = { id: string; name: string; repo: string; request: string; every_minutes: number; provider?: string; review: boolean; attach: string[] };
 export type Ev = { type: string; text?: string; output?: string; reason?: string; command?: string; status?: string;
   name?: string; path?: string; decision?: string; files?: Edit[]; tool_calls?: { id: string; name: string; input: Record<string, unknown> }[]; [k: string]: unknown };
 export type Edit = { path: string; status: string; added: number; removed: number; by: string; decision?: string };
@@ -20,7 +21,9 @@ export async function call<T = unknown>(method: string, path: string, body?: unk
 }
 
 export const title = (t: Task) => t.request.trim().split("\n")[0].slice(0, 90);
-export const prNumber = (t: Task) => t.pull_request?.match(/\/pull\/(\d+)/)?.[1];
+export const numberOf = (url?: string | null) => url?.match(/\/pull\/(\d+)/)?.[1];
+export const prNumber = (t: Task) => numberOf(t.pull_request);
+export const shortName = (repo: string) => repo.split("/").pop() ?? repo;
 
 export function ago(seconds: number) {
   if (!seconds) return "";
@@ -32,7 +35,8 @@ export function ago(seconds: number) {
 export type Tone = "live" | "warn" | "ok" | "bad" | "dim";
 // The one line a session shows under its title, as in the list of recent sessions.
 export function line(t: Task): { text: string; tone: Tone } {
-  const pr = prNumber(t) ? ` · PR ${prNumber(t)}` : "";
+  const many = t.pull_requests?.length > 1;
+  const pr = many ? ` · ${t.pull_requests.length} PRs` : prNumber(t) ? ` · PR ${prNumber(t)}` : "";
   if (t.pending_approval) return { text: "Waiting for approval", tone: "warn" };
   switch (t.status) {
     case "queued": return { text: "Queued", tone: "dim" };

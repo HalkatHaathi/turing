@@ -33,6 +33,21 @@ class GitHubApp:
         self.api_url, self.git_url = api_url.rstrip("/"), git_url.rstrip("/")
         self.opener = urllib.request.build_opener(_NoRedirect)
 
+    def missing_installations(self, repos):
+        """Those of the repositories that the App is not installed on."""
+        jwt = self._jwt()
+        missing = []
+        for repo in repos:
+            if not _REPO.fullmatch(repo):
+                raise ValueError(f"name the repository as owner/name, not {repo!r}")
+            try:
+                self._api("GET", f"/repos/{repo}/installation", jwt)
+            except _Refused as refused:
+                if refused.status != 404:
+                    raise
+                missing.append(repo)
+        return missing
+
     @contextmanager
     def checkout(self, repo, branch=None):
         """A clone of the default branch, or of a pull request's branch, holding no credential."""
@@ -64,6 +79,15 @@ class GitHubApp:
                 raise
             request.update(draft=False, title=f"[Draft] {title}")
             return self._api("POST", f"/repos/{repo}/pulls", token, request)["html_url"]
+
+    def relate(self, repo, url, others):
+        """List the other pull requests of one Task in this one's description, replacing an earlier list."""
+        token = self._token(repo)
+        number = re.search(r"/pull/(\d+)", url).group(1)
+        body = self._api("GET", f"/repos/{repo}/pulls/{number}", token).get("body") or ""
+        body = body.split("\n\n## Related pull requests")[0]
+        body += "\n\n## Related pull requests\n" + "\n".join(f"- {other}" for other in others)
+        self._api("PATCH", f"/repos/{repo}/pulls/{number}", token, {"body": body[:MAX_BODY]})
 
     def push(self, repo, branch, commit, message, patch):
         """Add the patch as one commit on top of `commit`, the tip of an open pull request's branch."""

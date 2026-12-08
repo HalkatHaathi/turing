@@ -2,7 +2,7 @@
 import json
 import time
 
-from .changes import summarize
+from . import repos
 from .risky import DEFAULTS, needs_approval
 
 # how long a Risky command waits for its approval before the Task pauses (the request stays pending)
@@ -114,6 +114,8 @@ def _fitted(call):
         if len(found) != 1:
             return call  # left as sent, so that the error can show it
         fitted[name] = sent[found[0]]
+    if "repo" in sent and call["name"] in _PER_REPO:
+        fitted["repo"] = sent["repo"]  # which of several repositories; not one of the tool's own arguments
     return {**call, "input": fitted}
 
 
@@ -194,6 +196,25 @@ def _apply_rejects(task_id, log, testing):
         log.append(task_id, "reverted", of=position, path=event["path"], **shown)
 
 
+_PER_REPO = ("declare_tests", "require_passing", "write_check_test")
+
+
+def tools_for(events):
+    """The tools; with several repositories the ones about tests also say which repository."""
+    if not events or not events[0].get("attach"):
+        return TOOLS
+    return [_tool(t["name"], t["description"] + " Say which repository by its folder.",
+                  *t["input_schema"]["required"], "repo") if t["name"] in _PER_REPO else t for t in TOOLS]
+
+
+def repositories_note(submitted):
+    folders = [folder for _, folder in repos.plan(submitted["repo"], submitted.get("attach") or [])]
+    return ("\n\nThis Task covers several repositories, each in its own folder of the working directory: "
+            f"{', '.join(folders)} ({folders[0]} is the primary one). Start every path with its folder. Each "
+            "repository has its own tests: declare them (with `repo`) before changing files in it. Every repository "
+            "you change gets its own pull request, and the work is done only when each change is complete.")
+
+
 _READ_ONLY = ("read_file", "run_command", "browser_open", "browser_click", "browser_type", "browser_screenshot",
               "browser_text")
 
@@ -201,7 +222,7 @@ _READ_ONLY = ("read_file", "run_command", "browser_open", "browser_click", "brow
 def _ask(task_id, log, provider):
     _summarise(task_id, log, provider)
     events = log.read(task_id)
-    tools = [t for t in TOOLS if t["name"] in _READ_ONLY] if events[0].get("kind") == "ask" else TOOLS
+    tools = [t for t in TOOLS if t["name"] in _READ_ONLY] if events[0].get("kind") == "ask" else tools_for(events)
     try:
         reply = provider.complete(_messages(events), tools)
     except NeedsPerson:
@@ -334,7 +355,7 @@ def _step(task_id, log, sandbox, testing, call, risky, check_time, images=False)
             testing.checkpoint()  # before the result: a step recorded as done has its changes saved
             if testing.saved != before and reviewing(log.read(task_id)):
                 by = "write_file" if call["name"] in ("write_file", "write_check_test") else "command"
-                files = [{**f, "by": by} for f in summarize(before, testing.saved)]
+                files = [{**f, "by": by} for f in testing.changed(before)]
                 if files:
                     log.append(task_id, "change", id=call["id"], files=files)
         except Interrupted:
@@ -421,7 +442,8 @@ def _summarise(task_id, log, provider):
 
 def _messages(events):
     notes = [e for e in events if e["type"] == "repo_notes"]
-    system = (ASK_INSTRUCTIONS if events and events[0].get("kind") == "ask" else INSTRUCTIONS) + (NOTES.format(names=notes[-1]["names"]) + notes[-1]["text"]
+    system = (ASK_INSTRUCTIONS if events and events[0].get("kind") == "ask" else INSTRUCTIONS) + (
+        repositories_note(events[0]) if events and events[0].get("attach") else "") + (NOTES.format(names=notes[-1]["names"]) + notes[-1]["text"]
                              if notes and notes[-1]["text"] else "")
     summaries = [(i, e) for i, e in enumerate(events) if e["type"] == "summary"]
     upto = summaries[-1][1]["upto"] if summaries else -1

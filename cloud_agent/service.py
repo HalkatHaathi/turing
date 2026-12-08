@@ -1,5 +1,6 @@
 import fcntl
 import os
+import re
 import textwrap
 import threading
 import time
@@ -8,7 +9,7 @@ from contextlib import contextmanager, suppress
 
 from dbos import DBOS, SetWorkflowID
 
-from . import changes, loop
+from . import changes, loop, repos
 from .automations import Automations
 from .events import EventLog
 from .git import git, patch_since, paths
@@ -70,15 +71,20 @@ class TaskService:
             threading.Thread(target=self._sweeper, daemon=True).start()
         self._activate()
 
-    def submit(self, repo, request, wait=True, creator=None, provider=None, review=False, ask=False):
+    def submit(self, repo, request, wait=True, creator=None, provider=None, review=False, ask=False, attach=()):
         """Queue a Task and return its id once it has ended, or at once with wait=False.
 
         Failures are recorded, not raised."""
         self._activate()
         self._owned(creator, provider)
+        attach = list(attach)
+        repos.plan(repo, attach)  # refuses what cannot work, before anything starts
+        missing = self.github.missing_installations([repo, *attach]) if attach else []
+        if missing:
+            raise ValueError(f"the GitHub App is not installed on: {', '.join(missing)}")
         task_id = uuid.uuid4().hex[:12]
         self.log.append(task_id, "submitted", repo=repo, request=request, creator=creator, provider=provider,
-                        **({"kind": "ask"} if ask else {}))
+                        **({"kind": "ask"} if ask else {}), **({"attach": attach} if attach else {}))
         if review:
             self.log.append(task_id, "mode", mode="review")
         self._start(task_id, task_id, wait)
@@ -399,14 +405,32 @@ class TaskService:
             task["status"] = "queued"
         switched = [e["name"] for e in events if e["type"] == "provider_switched"]
         created, updated = self.log.span(task_id)
-        return {**task, "created": created, "updated": updated, "kind": submitted.get("kind", "task"),
+        opened = {}
+        for e in events:
+            if e["type"] == "pr_opened":
+                opened[e["repo"]] = {"repo": e["repo"], "url": e["pull_request"], "added": e["added"],
+                                     "removed": e["removed"]}
+        if opened:
+            task.update(pull_request=opened.get(submitted["repo"], {}).get("url"),
+                        added=sum(p["added"] for p in opened.values()),
+                        removed=sum(p["removed"] for p in opened.values()))
+        pull_requests = list(opened.values()) or ([{"repo": submitted["repo"], "url": task["pull_request"],
+                                                    "added": task["added"], "removed": task["removed"]}]
+                                                  if task["pull_request"] else [])
+        return {**task, "pull_requests": pull_requests, "attach": submitted.get("attach", []), "created": created, "updated": updated, "kind": submitted.get("kind", "task"),
                 "id": task_id, "repo": submitted["repo"], "request": submitted["request"],
                 "creator": submitted.get("creator"), "pending_approval": pending, "mode": "review" if loop.reviewing(events) else "auto", "browser": loop.has_browser(events), "provider": (switched or [submitted.get("provider")])[-1]}
 
     def changes(self, task_id):
-        """The patch most recently saved for the Task, or an empty one."""
-        patches = [e["patch"] for e in self.events(task_id) if e["type"] == "changes"]
-        return patches[-1] if patches else ""
+        """The patch most recently saved for the Task's primary repository, or an empty one."""
+        return (self.changes_by_repo(task_id) or [{"patch": ""}])[0]["patch"]
+
+    def changes_by_repo(self, task_id):
+        """[{repo, patch}] for each repository that has saved changes, primary first."""
+        events = self.events(task_id)
+        latest = {e.get("repo", events[0]["repo"]): e["patch"] for e in events if e["type"] == "changes"}
+        order = [repo for repo, _ in repos.of(events[0])]
+        return [{"repo": repo, "patch": latest[repo]} for repo in order if repo in latest]
 
     def run_due(self, now=None, wait=False):
         """Start a Task for each schedule that is due; return their ids."""
@@ -415,7 +439,8 @@ class TaskService:
         for auto in self.automations.due(now):
             with suppress(Exception):  # one schedule that cannot start must not stop the rest
                 started.append(self.submit(auto["repo"], auto["request"], wait=wait, creator=auto["creator"],
-                                           provider=auto["provider"], review=auto["review"]))
+                                           provider=auto["provider"], review=auto["review"],
+                                           attach=auto["attach"]))
                 self.automations.ran(auto["id"], now, started[-1])
                 continue
             self.automations.ran(auto["id"], now, None)
@@ -445,6 +470,8 @@ class TaskService:
 
     def _work_in(self, task_id, sandbox, check_time):
         events = self.events(task_id)
+        if len(repos.of(events[0])) > 1:
+            return self._work_in_many(task_id, sandbox, check_time, events)
         repo, request = events[0]["repo"], events[0]["request"]
         followups = [e for e in events if e["type"] == "followup"]
         since = loop.since_followup(events)
@@ -526,6 +553,144 @@ class TaskService:
         added, removed = changes.size(testing.patch)
         self._finish(task_id, "pull_request_opened", pull_request=url, added=added, removed=removed)
 
+    def _work_in_many(self, task_id, sandbox, check_time, events):
+        """The work of a Task with attached repositories: each in its own folder, its own tests, its own pull request."""
+        request = events[0]["request"]
+        followups = [e for e in events if e["type"] == "followup"]
+        since = loop.since_followup(events)
+        branch = f"agent/{task_id}"
+        has_pr = {e["repo"] for e in events if e["type"] == "pr_opened"}
+        parts, resumed = [], False
+        for repo, folder in repos.of(events[0]):
+            log = repos.Tagged(self.log, repo)
+            earlier = [e for e in since if e["type"] == "sandbox_ready" and e.get("repo") == repo]
+            try:
+                with self.github.checkout(repo, branch if followups and repo in has_pr else None) as source:
+                    sandbox.upload(source, into=folder)
+            except (ValueError, loop.Interrupted):
+                raise
+            except Exception as error:
+                raise loop.Interrupted(f"{type(error).__name__}: {error}") from None
+            box = repos.Folder(sandbox, folder)
+            if earlier:
+                git(box, f"checkout -q {earlier[0]['commit']}")
+            start = git(box, "rev-parse HEAD").strip()
+            self._set_up(task_id, box, log)
+            git(box, "add -A")
+            base = git(box, "write-tree").strip()
+            log.append(task_id, "sandbox_ready", base=base, commit=start)
+            testing = Testing(task_id, log, box, base, start)
+            testing.recall(repos.events_of(events, repo))
+            testing.use_repository_script()
+            testing.measure_again()
+            try:
+                testing.restore_changes()
+            except loop.NeedsPerson:
+                if earlier or not followups:
+                    raise
+                testing.drop_changes()
+            parts.append(repos.Part(repo, folder, box, start, base, testing))
+            resumed = resumed or bool(earlier)
+        self._read_notes(task_id, parts[0].box, events)
+        testing = repos.MultiTesting(parts)
+
+        def save_work():
+            saved = False
+            for part in parts:
+                part.testing.remove_check_tests()
+                saved = self._save(task_id, part.box, part.start, part.base, patch_since(part.box, part.base),
+                                   repos.Tagged(self.log, part.repo)) or saved
+            return saved
+
+        delivered = {}  # repository -> the patch its pull request holds
+        while True:
+            try:
+                final_reply = loop.run(task_id, self.log, self._provider_for(task_id), sandbox, testing,
+                                       resumed=resumed, check_time=check_time, risky=self._risky_for(task_id))
+                resumed = False
+                if self._stopped(task_id):
+                    raise loop.Stopped()
+            except loop.Stopped:
+                save_work()
+                self._finish(task_id, "stopped", reason="stopped by the person who created it")
+                return
+            except loop.Unfinished as unfinished:
+                save_work()
+                self._finish(task_id, "unfinished", reason=str(unfinished))
+                return
+            except Exception:
+                with suppress(Exception):
+                    save_work()
+                raise
+            if events[0].get("kind") == "ask":
+                self._finish(task_id, "answered", reason=final_reply)
+                return
+            changed = [part for part in parts if part.testing.patch]
+            if not changed:
+                self._finish(task_id, "no_changes", reason=final_reply or "the agent made no changes")
+                return
+            for part in changed:
+                if not self._save(task_id, part.box, part.start, part.base, part.testing.patch,
+                                  repos.Tagged(self.log, part.repo)):
+                    raise RuntimeError(f"no pull request for {part.repo}: the agent changed files that its setup "
+                                       "script also changed")
+            failures = []
+            for part in changed:
+                if delivered.get(part.repo) == part.testing.patch:
+                    continue
+                body = f"{final_reply}\n\n{part.testing.report}"
+                left = changes.unreviewed(repos.in_folder(loop.since_followup(self.events(task_id)), part.folder),
+                                          part.testing.patch)
+                if left:
+                    body += "\n\n## Not reviewed\n" + "\n".join(f"- {path} (+{a} −{r})" for path, a, r in left)
+                try:
+                    if followups and part.repo in has_pr and part.repo not in delivered:
+                        message = f"{_title(followups[-1]['text'])}\n\n{body}"
+                        url = self.github.push(part.repo, branch, commit=part.start, message=message,
+                                               patch=part.testing.patch)
+                    else:  # opening again for the same branch updates that pull request
+                        url = self._open(task_id, part.repo, part.start, request, body, part.testing.patch)
+                except Exception as error:
+                    kind = _failure(error)
+                    if kind == "person":
+                        raise loop.NeedsPerson(f"{part.repo}: {error}") from None
+                    if kind == "retry":
+                        raise loop.Interrupted(f"{part.repo}: {error}") from None
+                    failures.append((part, error))
+                    continue
+                delivered[part.repo] = part.testing.patch
+                added, removed = changes.size(part.testing.patch)
+                self.log.append(task_id, "pr_opened", repo=part.repo, pull_request=url, added=added, removed=removed)
+            if not failures:
+                self._relate(task_id)
+                self._finish(task_id, "pull_request_opened")
+                return
+            for part, error in failures:
+                rounds = sum(e["type"] == "pr_failed" and e["repo"] == part.repo for e in self.events(task_id))
+                self.log.append(task_id, "pr_failed", repo=part.repo, reason=str(error))
+                if rounds + 1 >= loop.MAX_ATTEMPTS:
+                    save_work()
+                    self._finish(task_id, "unfinished", reason=f"no pull request for {part.repo} after "
+                                 f"{loop.MAX_ATTEMPTS} attempts: {error}")
+                    return
+            self.log.append(task_id, "feedback", text="".join(
+                f"The pull request for {part.repo} could not be opened: {error}\nFix what this says, then finish "
+                "again.\n" for part, error in failures))
+
+    def _relate(self, task_id):
+        """Where two or more pull requests came of one Task, each lists the others."""
+        opened = {}
+        for e in self.events(task_id):
+            if e["type"] == "pr_opened":
+                opened[e["repo"]] = e["pull_request"]
+        if len(opened) < 2 or not hasattr(self.github, "relate"):
+            return
+        for repo, url in opened.items():
+            try:
+                self.github.relate(repo, url, [other for r, other in opened.items() if r != repo])
+            except Exception as error:  # the pull requests exist; the links are a courtesy
+                self.log.append(task_id, "relate_failed", repo=repo, reason=str(error))
+
     @contextmanager
     def _sandbox(self, task_id):
         self._release(task_id)  # an earlier attempt's Sandbox, kept for the editor
@@ -547,11 +712,11 @@ class TaskService:
             else:
                 manager.__exit__(None, None, None)
 
-    def _save(self, task_id, sandbox, start, base, patch):
+    def _save(self, task_id, sandbox, start, base, patch, log=None):
         """Keep the changes in the Event log; say whether they can become a pull request."""
         if not patch:
             return False
-        self.log.append(task_id, "changes", patch=patch)
+        (log or self.log).append(task_id, "changes", patch=patch)
         # a patch touching what setup changed would not apply to the repository
         return not _clash(sandbox, start, base)
 
@@ -578,14 +743,24 @@ class TaskService:
         if not before or before[-1]["text"] != text:
             self.log.append(task_id, "repo_notes", names=names, text=text)
 
-    def _set_up(self, task_id, sandbox):
+    def _set_up(self, task_id, sandbox, log=None):
         if sandbox.run(f"test -f {SETUP_SCRIPT}")[0]:
             return
         code, output = sandbox.run(f"bash {SETUP_SCRIPT}", timeout=SETUP_TIMEOUT)
         output = output[-4000:]
-        self.log.append(task_id, "setup", exit_code=code, output=output)
+        (log or self.log).append(task_id, "setup", exit_code=code, output=output)
         if code:
             raise RuntimeError(f"{SETUP_SCRIPT} failed with exit code {code}:\n{output}")
+
+
+def _failure(error):
+    """What a failed pull request needs: "agent" (the code can fix it), "person" (a setting, a key) or "retry"."""
+    text = str(error)
+    if isinstance(error, (OSError, TimeoutError)) or "timed out" in text or re.search(r"answered 5\d\d", text):
+        return "retry"
+    if re.search(r"answered (401|403|404)|installation|credential", text):
+        return "person"
+    return "agent"
 
 
 def _title(request):

@@ -4,6 +4,7 @@ import re
 import shlex
 
 from . import guards
+from .changes import summarize
 from .git import git, patch_since, restore, snapshot
 
 TEST_TIMEOUT = 600
@@ -44,6 +45,10 @@ class Testing:
         self.report = ""
         self.saved = ""  # the changes as of the last Checkpoint
         self.outdated = False  # the baseline was measured before the branch took its present shape
+
+    def changed(self, before):
+        """The files whose changes differ between an earlier Checkpoint and now."""
+        return summarize(before, self.saved)
 
     def existing_paths(self):
         """The paths that were in the repository before the agent began (after setup)."""
