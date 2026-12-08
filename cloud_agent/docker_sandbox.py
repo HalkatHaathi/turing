@@ -13,6 +13,7 @@ import subprocess
 import sys
 import uuid
 
+from .live import TERMINAL
 from .loop import SandboxLost
 
 DOCKERFILE = """\
@@ -75,6 +76,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     text = "screenshot of the page; click positions are pixels in this picture";
   } else if (action === "text") {
     text = String(await value("document.title + '\\n' + document.body.innerText")).slice(0, 8000);
+  } else if (action === "url") {
+    text = String(await value("location.href"));
+  } else if (action === "reload") {
+    await send("Page.reload"); text = "reloaded";
   } else text = "error: unknown browser action " + action;
   console.log(JSON.stringify({ text, image })); process.exit(0);
 })().catch((e) => { console.log(JSON.stringify({ text: "error: " + e.message })); process.exit(1); });
@@ -155,6 +160,10 @@ class DockerSandbox:
         """
         if not hasattr(self, "_secret"):  # a second try only signs in again: one editor per Sandbox
             self._secret = secrets.token_urlsafe(24)
+            # dark, and without the chat panel; the Sandbox is new, so there is nothing of the person's to overwrite
+            self.write_file("/root/.local/share/code-server/User/settings.json", json.dumps({
+                "workbench.colorTheme": "Default Dark Modern", "chat.disableAIFeatures": True,
+                "workbench.secondarySideBar.defaultVisibility": "hidden", "workbench.startupEditor": "none"}))
             # the value goes by the environment, not the command line, where `ps` would show it
             self._checked(_docker(
                 "exec", "--detach", "--env", "PASSWORD", self.name, "code-server",
@@ -181,6 +190,12 @@ class DockerSandbox:
             if time.monotonic() > deadline:
                 raise RuntimeError("the editor did not start")
             time.sleep(1)
+
+    def terminal(self):
+        """A shell in this Sandbox, as a process speaking the protocol of live.TERMINAL."""
+        return subprocess.Popen(
+            ["docker", "exec", "--interactive", "--workdir", ROOT, self.name, "python3", "-u", "-c", TERMINAL],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
     def browser(self, action, args):
         """Do one thing in the agent's browser: (what happened, a picture as base64 or None)."""

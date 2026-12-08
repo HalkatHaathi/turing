@@ -75,17 +75,21 @@ Stop ends a queued or working Task before its next step (a model call or command
 
 Tick *Review edits* when starting a Task (or switch it on and off while the Task works). The agent never waits: after each step that changes files, the page lists the edited files with lines added and removed, and says whether a file was written by the agent or by a command it ran. *Reject* puts that one file back as it was before the agent began (or removes it, if new), reruns the tests and tells the agent the result; *Accept* marks it reviewed. Edits nobody accepted stay in the work and are listed under "Not reviewed" in the pull request.
 
-## Editor and terminal
+## Panes: files, editor, terminal
 
-A Task's creator gets an **Open editor** button on the Task page: VS Code in the browser (code-server) with a terminal, working in the Task's own Sandbox, with no password to type. The Host passes the browser through at `/editor/<task>/`, only for the Task's creator, and signs in to the editor itself with a secret that only the Host holds. The editor's port is published on `127.0.0.1` only, so nothing else on the machine or network can use it without that secret, and the Sandbox's outbound network block is unchanged. The editor's own port-forwarding (`/proxy/...`) is switched off, because a web page served from the Sandbox would otherwise run on this site's address.
+A Task's page has **Panes** (Files, Editor, Terminal, Browser, Changes) that can be opened, dragged above, below or beside each other, resized and closed; the layout is remembered in your browser. All but Changes work in the Task's Sandbox and are for the Task's creator only.
 
-In the web app a Sandbox now outlives its Task so that it can be edited: it is removed after 30 minutes without use (opening the editor counts as use), and in any case 90 minutes after it started. A follow-up or resume starts a fresh Sandbox. The editor and the app share an address, so someone who can already run code in the editor can act as its creator in the app; the creator is trusted with the editor.
+- **Files and Editor**: a file tree and a code editor (⌘S saves). Saving is refused if the file changed since you opened it. Files over 400,000 characters and binary files are not shown.
+- **Terminal**: a shell in the Sandbox. The Host runs it with `docker exec` and carries it over a WebSocket that only the app's own page may open; no port is published for it.
+- **VS Code** (code-server, with its own terminal) opens in a separate browser tab from the Editor pane. The Host passes the browser through at `/editor/<task>/` and signs in with a secret only it holds. The port is published on `127.0.0.1` only, and code-server's port forwarding (`/proxy/...`) is off. The editor and the app share an address, so someone who can already run code in the editor can act as its creator in the app; the creator is trusted with it.
+- **Push my changes**: edits you make after a Task opened its pull request stay in the Sandbox until you press this, look at the diff and confirm. They are added as one commit marked as not tested. A follow-up starts a fresh Sandbox, and the page warns you first if you have unpushed edits.
+- **Start Sandbox**: a Sandbox is removed after 30 minutes without use, and 90 minutes after it started at the latest. This button gives a Task at rest a new one with its latest code, without running the agent.
 
 ## Browser
 
 The agent has a real browser (Chromium) in its Sandbox, with tools to open a page, click at a position, type, take a screenshot and read the page's text. A model that can see pictures (the Anthropic format) gets screenshots; any other model gets the page's text in their place. Only the three newest screenshots go back to the model with each request.
 
-The Task page shows **Watch browser** to the Task's creator: a live view (noVNC) through the Host at `/browser/<task>/`, opened with a VNC password that only the Host knows and that the Host puts in the link for the creator. **Take over browser** makes the agent's browser tools answer "not run" until you hand it back; while you hold it, you can click and type in the view yourself. The view is read-only until you take over (open it again after taking over, which the button does for you). Screenshots are kept in the Task's Event log but are left out of what the web API streams. The VNC password is in the link, so it can appear in your browser history; it only has to keep other processes on this machine out. Chromium runs as root inside the Sandbox with its own sandbox off (as Docker requires without extra rights): the container's dropped capabilities and network block are what contain it. The view's port is published on `127.0.0.1` only, and the Sandbox's outbound block applies to the browser too: pages cannot reach the Host or your networks.
+The **Browser** pane shows the Task's creator a live view (noVNC) through the Host at `/browser/<task>/`, with the page's address and a reload button; it can be opened in any live Sandbox. While the agent is working the view is read-only until you **Take over**, which makes the agent's browser tools answer "not run" until you hand it back. Screenshots are kept in the Task's Event log but are left out of what the web API streams. The VNC password is in the link, so it can appear in your browser history; it only has to keep other processes on this machine out. Chromium runs as root inside the Sandbox with its own sandbox off (as Docker requires without extra rights): the container's dropped capabilities and network block are what contain it. The view's port is published on `127.0.0.1` only, and the Sandbox's outbound block applies to the browser too: pages cannot reach the Host or your networks.
 
 ## Long Tasks
 
@@ -143,10 +147,10 @@ Work always starts from the newest code. A follow-up on an open pull request con
 
 ## The pages
 
-The web app follows the layout of Devin's: a sidebar with **Sessions**, **Ask**, **Review** and **Automations**, and a *Recent* list (search, sort by created or last updated, pin, an unread dot, a status line such as "Working" or "PR is ready · 12").
+The web app is a dark interface in the style of the Claude Code desktop app: a sidebar with **Tasks**, **Ask**, **Review** and **Automations**, and a *Recent* list (search, sort by created or last updated, pin, an unread dot, a status line such as "Working" or "PR is ready · 12").
 
 - **Home**: the composer (request, repository, model, review edits) and a *Get started* checklist worked out from what exists.
-- **Session**: the conversation on the left; on the right a Worklog, a Changes diff viewer (per-file *Mark as viewed*), the pull request, and the Editor and Browser when the Task has them.
+- **Task**: the conversation, with the agent's replies as Markdown and each step as a line that expands; beside it the Panes described above. Changes shows a diff per file (*Mark as viewed*). On a narrow screen one of them is shown at a time. The web app is built with `cd web && npm run build`.
 - **Ask**: a question about a repository. The agent may read and run commands but gets no tool that writes, and whatever it changes is thrown away: the Task ends `answered`, with no pull request.
 - **Review**: the pull requests the agent opened, grouped, with lines added and removed; paste any pull request URL to open it.
 - **Automations**: a request that starts a Task every hour, day or week as you. Schedules are checked every 30 seconds while the server runs with `keep` (the web app); one missed while it was down runs once when it comes back, not once per missed period.

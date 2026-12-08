@@ -15,7 +15,7 @@ export default function Diff({ id, version }: { id: string; version: string }) {
   }, [id, version]);
 
   if (groups === null) return <p className="p-6 text-faint">Loading…</p>;
-  if (!groups.length) return <p className="p-6 text-dim">No changes saved for this session yet.</p>;
+  if (!groups.length) return <p className="p-6 text-dim">No changes saved for this Task yet.</p>;
   return (
     <div className="flex flex-col gap-6 p-4">
       {groups.map((g) => (

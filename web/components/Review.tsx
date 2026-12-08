@@ -30,7 +30,7 @@ export default function Review({ tasks }: { tasks: Task[] }) {
         </form>
       </div>
       <Problem text={error} />
-      {prs.length === 0 ? <p className="rounded-2xl bg-surface p-8 text-center text-dim">No pull requests yet. A session that finishes its work opens one, and it shows up here.</p>
+      {prs.length === 0 ? <p className="rounded-2xl bg-surface p-8 text-center text-dim">No pull requests yet. A Task that finishes its work opens one, and it shows up here.</p>
         : groups.filter((g) => g.rows.length).map((g) => (
           <section key={g.name} className="mb-8" aria-label={g.name}>
             <h2 className="mb-2 text-xs text-faint">{g.name} <span className="tabular-nums">{g.rows.length}</span></h2>

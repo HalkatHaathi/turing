@@ -101,7 +101,7 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(self.ask("GET", f"/browser/{task_id}/vnc.html")[0], 200)
         _, events, _ = self.ask("GET", f"/api/tasks/{task_id}/events?after=0")
         self.assertFalse([e for e in events if "image" in e])  # a screenshot is not for everyone who can watch
-        self.assertIn("view_only=1", response.getheader("Location"))  # until the creator takes over
+        self.assertNotIn("view_only", response.getheader("Location"))  # nobody else drives the browser of a Task at rest
         self.assertEqual(self.ask("POST", f"/api/tasks/{task_id}/browser", {"control": "person"},
                                   user="bob@example.test")[0], 403)
 

@@ -1,8 +1,8 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDownUp, BookOpen, CalendarClock, GitPullRequest, Menu, MessageCircleQuestion, Pin, Plus, Search, Settings as Gear, SquareTerminal, X } from "lucide-react";
+import { ArrowDownUp, CalendarClock, CircleAlert, CircleDashed, CircleCheck, CircleX, GitPullRequest, LoaderCircle, Menu, MessageCircleQuestion, Pin, Plus, Search, Settings as Gear, SquareTerminal, X } from "lucide-react";
 import { call, line, title, Task } from "@/lib/api";
-import { ToneDot, toneText } from "./bits";
+import { toneText } from "./bits";
 import Home from "./Home";
 import Ask from "./Ask";
 import Review from "./Review";
@@ -14,8 +14,10 @@ import Settings from "./Settings";
 const route = () => (typeof location === "undefined" ? "/" : location.hash.slice(1) || "/");
 const stored = <T,>(key: string, fallback: T): T => { try { return JSON.parse(localStorage.getItem(key) ?? "") as T; } catch { return fallback; } };
 
+const STATUS = { live: LoaderCircle, warn: CircleAlert, ok: CircleCheck, bad: CircleX, dim: CircleDashed };
+
 const NAV = [
-  { href: "#/", label: "Sessions", icon: SquareTerminal, match: (p: string) => p === "/" || p.startsWith("/tasks/") },
+  { href: "#/", label: "Tasks", icon: SquareTerminal, match: (p: string) => p === "/" || p.startsWith("/tasks/") },
   { href: "#/ask", label: "Ask", icon: MessageCircleQuestion, match: (p: string) => p === "/ask" },
   { href: "#/review", label: "Review", icon: GitPullRequest, match: (p: string) => p === "/review" },
   { href: "#/automations", label: "Automations", icon: CalendarClock, match: (p: string) => p === "/automations" },
@@ -67,13 +69,14 @@ export default function Shell() {
 
   const row = (t: Task) => {
     const l = line(t);
+    const Icon = t.pull_requests.length && l.tone === "ok" ? GitPullRequest : STATUS[l.tone];
     const unread = t.id !== id && (seen[t.id] ?? 0) < t.updated;
     return (
       <li key={t.id} className="group relative">
         <a href={`#/tasks/${t.id}`} aria-current={t.id === id ? "page" : undefined}
-          className={`block rounded-lg px-3 py-2 pr-9 ${t.id === id ? "bg-raised" : "hover:bg-raised/60"}`}>
+          className={`block rounded-lg px-3 py-1.5 pr-9 ${t.id === id ? "bg-raised" : "hover:bg-raised/60"}`}>
           <span className={`block truncate ${t.id === id ? "text-ink" : "text-ink/90"}`}>{t.kind === "ask" ? "Ask: " : ""}{title(t)}</span>
-          <span className={`flex items-center gap-1.5 truncate text-xs ${toneText[l.tone]}`}><ToneDot tone={l.tone} />{l.text}</span>
+          <span className={`flex items-center gap-1.5 truncate text-xs ${toneText[l.tone]}`}><Icon size={12} className={`shrink-0 ${l.tone === "live" ? "animate-spin" : ""}`} aria-hidden />{l.text}</span>
         </a>
         {unread && <span aria-label="New activity" className="absolute right-3 top-3 size-1.5 rounded-full bg-ink group-hover:hidden" />}
         <button aria-label={pinned.includes(t.id) ? "Unpin" : "Pin"} aria-pressed={pinned.includes(t.id)} onClick={() => pin(t.id)}
@@ -87,9 +90,9 @@ export default function Shell() {
   const nav = (
     <nav className="flex h-full min-h-0 flex-col p-3" aria-label="Main">
       <div className="mb-3 flex items-center gap-2.5 px-1">
-        <span aria-hidden className="grid size-7 place-items-center rounded-lg bg-ink text-sm font-semibold text-ground">C</span>
+        <span aria-hidden className="grid size-7 place-items-center rounded-lg bg-accent text-sm font-semibold text-side">C</span>
         <span className="flex-1 font-semibold">Cloud agent</span>
-        <a href="#/" aria-label="New session" className={icon}><Plus size={16} /></a>
+        <a href="#/" aria-label="New task" className={icon}><Plus size={16} /></a>
       </div>
       <ul className="flex flex-col gap-0.5">
         {NAV.map((n) => (
@@ -101,9 +104,9 @@ export default function Shell() {
       <div className={head}>
         <span>Recent</span>
         <span className="flex items-center gap-0.5">
-          <button aria-label="Search sessions" aria-pressed={searching} onClick={() => { setSearching(!searching); setQuery(""); }} className={icon}><Search size={14} /></button>
+          <button aria-label="Search tasks" aria-pressed={searching} onClick={() => { setSearching(!searching); setQuery(""); }} className={icon}><Search size={14} /></button>
           <span className="relative">
-            <button aria-label="Sort sessions" aria-expanded={sorting} onClick={() => setSorting(!sorting)} className={icon}><ArrowDownUp size={14} /></button>
+            <button aria-label="Sort tasks" aria-expanded={sorting} onClick={() => setSorting(!sorting)} className={icon}><ArrowDownUp size={14} /></button>
             {sorting && (
               <div role="menu" className="absolute right-0 top-8 z-10 w-44 rounded-xl border border-line bg-raised p-1.5 shadow-lg">
                 <p className="px-2.5 pb-1 pt-1 text-xs text-faint">Sort by</p>
@@ -116,14 +119,14 @@ export default function Shell() {
       </div>
       {searching && (
         <div className="relative mb-1 px-1">
-          <input autoFocus aria-label="Search sessions" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search sessions"
+          <input autoFocus aria-label="Search tasks" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search tasks"
             className="h-8 w-full rounded-lg bg-ground px-3 pr-8 text-ink outline-none ring-1 ring-line placeholder:text-faint focus:ring-dim" />
           {query && <button aria-label="Clear search" onClick={() => setQuery("")} className="absolute right-2.5 top-1.5 text-faint hover:text-ink"><X size={14} /></button>}
         </div>)}
 
       <div className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1">
         {tasks === null ? <p className="px-3 py-2 text-faint">Loading…</p>
-          : shown.length === 0 ? <p className="px-3 py-2 text-faint">{query ? "No sessions match." : "No sessions yet. Describe one on the home page."}</p>
+          : shown.length === 0 ? <p className="px-3 py-2 text-faint">{query ? "No tasks match." : "No tasks yet. Describe one on the home page."}</p>
           : <>
             {pinnedRows.length > 0 && <><p className="px-3 pb-1 pt-1 text-xs text-faint">Pinned</p><ul>{pinnedRows.map(row)}</ul></>}
             {rest.length > 0 && pinnedRows.length > 0 && <p className="px-3 pb-1 pt-3 text-xs text-faint">All</p>}
@@ -136,12 +139,12 @@ export default function Shell() {
   );
 
   return (
-    <div className="grid h-dvh grid-rows-[auto_1fr] md:grid-cols-[280px_1fr] md:grid-rows-1">
+    <div className="grid h-dvh grid-rows-[auto_1fr] md:grid-cols-[260px_1fr] md:grid-rows-1">
       <header className="flex h-12 items-center gap-3 border-b border-line px-3 md:hidden">
         <button aria-label="Menu" aria-expanded={open} onClick={() => setOpen(!open)} className="rounded-lg p-2 text-dim hover:text-ink"><Menu size={18} /></button>
         <span className="font-semibold">Cloud agent</span>
       </header>
-      <aside className={`${open ? "block" : "hidden"} min-h-0 bg-surface md:block md:border-r md:border-line`}>{nav}</aside>
+      <aside className={`${open ? "block" : "hidden"} min-h-0 bg-side md:block md:border-r md:border-line`}>{nav}</aside>
       <main className={`${open ? "hidden" : ""} min-h-0 min-w-0 md:block`}>
         {id ? <TaskView key={id} id={id} />
           : path === "/settings" ? <Settings />

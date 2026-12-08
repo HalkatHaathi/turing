@@ -1,113 +1,102 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowUp, Eye, GitPullRequest, Square, TerminalSquare, ShieldAlert } from "lucide-react";
-import { call, Edit, Ev, line, LIVE, numberOf, prNumber, Provider, shortName, Task, title } from "@/lib/api";
-import { Button, field, Problem, ToneDot, toneText } from "./bits";
-import Diff from "./Diff";
+import dynamic from "next/dynamic";
+import type { DockviewApi } from "dockview-react";
+import { ArrowUp, Eye, FileCode, FileDiff, FolderTree, GitPullRequest, Globe, MessageSquare, ShieldAlert, Square, SquareTerminal, Upload } from "lucide-react";
+import { call, Ev, line, LIVE, numberOf, Provider, shortName, Task, title } from "@/lib/api";
+import { parse } from "@/lib/diff";
+import { Button, Problem, ToneDot, toneText } from "./bits";
+import { Edits, Reply, Run, steps } from "./Steps";
+import { LiveContext, OpenFile, PaneId, PANES } from "./panes/context";
 
-type Step = { key: number; kind: "you" | "agent" | "run" | "note" | "edits"; files?: Edit[]; text?: string; title?: string; body?: string; output?: string };
-
-const describe = (c: { name: string; input: Record<string, unknown> }) => {
-  if (c.name.startsWith("browser_")) return { title: "Browser " + c.name.slice(8), body: Object.values(c.input).join(" ") };
-  const i = c.input;
-  if (typeof i.command === "string") return { title: "Ran command", body: i.command };
-  if (typeof i.path === "string") return { title: c.name.replace(/_/g, " "), body: i.path };
-  return { title: c.name.replace(/_/g, " "), body: JSON.stringify(i) };
-};
-
-// The Event log is long and technical; the page shows what a person would want to follow.
-export function steps(events: Ev[]): Step[] {
-  const outputs = new Map<string, string>();
-  for (const e of events) if (e.type === "tool_result") outputs.set(e.id as string, e.output ?? "");
-  const out: Step[] = [];
-  const open = new Map<string, Edit>(); // the latest edit of each file, which a decision settles
-  events.forEach((e, key) => {
-    const note = (text: string) => out.push({ key, kind: "note", text });
-    if (e.type === "browser_taken") note("You took over the browser");
-    if (e.type === "browser_returned") note("You handed the browser back");
-    if (e.type === "message" || e.type === "followup") out.push({ key, kind: "you", text: e.text });
-    else if (e.type === "reply") {
-      if (e.text) out.push({ key, kind: "agent", text: e.text });
-      for (const c of e.tool_calls ?? []) out.push({ key: key + out.length / 1e3, kind: "run", ...describe(c), output: outputs.get(c.id) });
-    }
-    else if (e.type === "change") {
-      const files = (e.files ?? []).map((f) => ({ ...f }));
-      files.forEach((f) => open.set(f.path, f));
-      out.push({ key, kind: "edits", files });
-    }
-    else if (e.type === "review" && e.decision === "accept") { const f = open.get(e.path ?? ""); if (f) f.decision = "accepted"; }
-    else if (e.type === "reverted") { const f = open.get(e.path ?? ""); if (f) f.decision = "reverted"; }
-    else if (e.type === "approval_requested") note(`Waiting for approval: ${e.command ?? ""}`);
-    else if (e.type === "approval") note(e.allow ? "Approved" : "Rejected");
-    else if (e.type === "provider_switched") note(`Switched to ${e.name}`);
-    else if (e.type === "stop_requested") note("Stop requested");
-    else if (e.type === "comments") note(`${(e.items as unknown[]).length} comments on the pull request passed to the agent${e.skipped ? `, ${e.skipped} not (bots, or people without write access to a public repository)` : ""}`);
-    else if (e.type === "base_moved") note("The repository changed meanwhile: starting again from its latest code");
-    else if (e.type === "renewed") note(`The earlier pull request was ${e.state === "merged" ? "merged" : "closed"}: working from the latest code on a new branch`);
-    else if (e.type === "interrupted") note(e.reason ?? "Interrupted");
-    else if (e.type === "feedback") note(e.text ?? "");
-    else if (e.type === "finished" && e.reason) note(e.reason);
-  });
-  return out;
-}
-
-function Edits({ s, live, act }: { s: Step; live: boolean; act: (what: string, body: object) => Promise<boolean> }) {
-  return (
-    <ul className="divide-y divide-line rounded-xl bg-surface" aria-label="Edits to review">
-      {s.files!.map((f) => (
-        <li key={f.path} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
-          <span className="min-w-0 flex-1 truncate font-mono text-[13px]">{f.path}</span>
-          <span className="text-xs text-faint">{f.status}{f.by === "command" ? " by a command" : ""}</span>
-          <span className="text-xs tabular-nums"><span className="text-ok">+{f.added}</span> <span className="text-bad">−{f.removed}</span></span>
-          {f.decision ? <span className="text-xs text-dim">{f.decision === "accepted" ? "Accepted" : "Reverted"}</span>
-            : live && <span className="flex gap-1.5">
-              <Button className="h-7 px-3 text-xs" onClick={() => act("review", { path: f.path, decision: "accept" })}>Accept</Button>
-              <Button className="h-7 px-3 text-xs" onClick={() => act("review", { path: f.path, decision: "reject" })}>Reject</Button>
-            </span>}
-        </li>))}
-    </ul>
-  );
-}
-
-function Run({ s }: { s: Step }) {
-  const lines = (s.output ?? "").split("\n");
-  const long = lines.length > 12;
-  return (
-    <div className="rounded-xl bg-surface">
-      <div className="flex items-center gap-2 px-4 pt-3 text-dim"><TerminalSquare size={14} aria-hidden />{s.title}</div>
-      <pre className="overflow-x-auto px-4 py-2 font-mono text-[13px] whitespace-pre-wrap break-words text-ink">{s.body}</pre>
-      {s.output !== undefined && (
-        <details open={!long} className="border-t border-line">
-          <summary className="cursor-pointer select-none px-4 py-2 text-xs text-faint">{long ? `Output, ${lines.length} lines` : "Output"}</summary>
-          <pre className="max-h-96 overflow-auto px-4 pb-3 font-mono text-[13px] whitespace-pre-wrap break-words text-dim">{s.output || "(no output)"}</pre>
-        </details>)}
-    </div>
-  );
-}
+const Panes = dynamic(() => import("./Panes"), { ssr: false });
+const ICONS = { files: FolderTree, editor: FileCode, terminal: SquareTerminal, browser: Globe, changes: FileDiff };
+type Edits_ = { repos: { repo: string; patch: string }[]; version: string };
 
 export default function TaskView({ id }: { id: string }) {
   const [task, setTask] = useState<Task | null>(null);
   const [events, setEvents] = useState<Ev[]>([]);
   const [providers, setProviders] = useState<Provider[]>([]);
   const [text, setText] = useState(""), [error, setError] = useState(""), [missing, setMissing] = useState(false);
-  const [pick, setPick] = useState(""), [tab, setTab] = useState("worklog"), [side, setSide] = useState(false);
+  const [pick, setPick] = useState("");
+  const [files, setFiles] = useState<OpenFile[]>([]), [active, setActive] = useState("");
+  const [open, setOpen] = useState<string[]>([]), [wide, setWide] = useState(true), [narrow, setNarrow] = useState<PaneId | null>(null);
+  const [width, setWidth] = useState(460), [pushing, setPushing] = useState<Edits_ | null>(null);
   const seen = useRef(0), end = useRef<HTMLDivElement>(null), stick = useRef(true);
+  const dock = useRef<DockviewApi | null>(null), dialog = useRef<HTMLDialogElement>(null);
 
   const poll = useCallback(async () => {
     try {
       setTask(await call<Task>("GET", `/api/tasks/${id}`));
-      const more = await call<Ev[]>("GET", `/api/tasks/${id}/events?after=${seen.current}`);
-      if (more.length) { seen.current += more.length; setEvents((old) => [...old, ...more]); }
+      const from = seen.current;
+      const more = await call<Ev[]>("GET", `/api/tasks/${id}/events?after=${from}`);
+      if (more.length && from === seen.current) { seen.current += more.length; setEvents((old) => [...old, ...more]); }
     } catch (e) { if ((e as Error).message === "no such Task") setMissing(true); }
   }, [id]);
 
   useEffect(() => { poll(); const t = setInterval(poll, 1000); return () => clearInterval(t); }, [poll]);
   useEffect(() => { if (task?.status === "paused") call<Provider[]>("GET", "/api/providers").then((p) => { setProviders(p); setPick(task.provider ?? p[0]?.name ?? ""); }).catch(() => {}); }, [task?.status]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (stick.current) end.current?.scrollIntoView({ block: "end" }); }, [events]);
+  useEffect(() => {
+    const media = matchMedia("(min-width: 1024px)"), sync = () => setWide(media.matches);
+    sync(); media.addEventListener("change", sync);
+    setWidth(Number(localStorage.getItem("chat-width")) || 460);
+    return () => media.removeEventListener("change", sync);
+  }, []);
+  useEffect(() => { if (!wide) dock.current = null; }, [wide]); // the docked Panes are gone on a narrow screen
+  const unsaved = files.some((f) => f.text !== f.saved);
+  useEffect(() => {
+    if (!unsaved) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    addEventListener("beforeunload", warn);
+    return () => removeEventListener("beforeunload", warn);
+  }, [unsaved]);
 
   const act = async (what: string, body: object = {}) => {
     setError("");
     try { await call("POST", `/api/tasks/${id}/${what}`, body); poll(); return true; } catch (e) { setError((e as Error).message); return false; }
+  };
+
+  const patch = (path: string, change: Partial<OpenFile>) => setFiles((all) => all.map((f) => f.path === path ? { ...f, ...change } : f));
+  const read = async (path: string): Promise<OpenFile> => {
+    const r = await call<{ content?: string; version?: string; binary?: boolean; large?: boolean }>("GET", `/api/tasks/${id}/file?path=${encodeURIComponent(path)}`);
+    const note = r.binary ? "This is a binary file, so it is not shown." : r.large ? "This file is too large to show here. Open it in VS Code or the terminal." : undefined;
+    return { path, text: r.content ?? "", saved: r.content ?? "", version: r.version ?? "", note };
+  };
+  const show = useCallback((pane: PaneId) => {
+    if (dock.current) import("./Panes").then((m) => m.openPane(dock.current!, pane));
+    setNarrow(pane);
+  }, []);
+  const openFile = async (path: string) => {
+    show("editor");
+    const there = files.find((f) => f.path === path);
+    setActive(path);
+    if (there && there.text !== there.saved) return; // unsaved work is not read over
+    try { const file = await read(path); setFiles((all) => all.some((f) => f.path === path) ? all.map((f) => f.path === path ? file : f) : [...all, file]); }
+    catch (e) { setError((e as Error).message); }
+  };
+  const save = async (path: string) => {
+    const file = files.find((f) => f.path === path);
+    if (!file || file.text === file.saved) return;
+    try {
+      const { version } = await call<{ version: string }>("POST", `/api/tasks/${id}/file`, { path, content: file.text, version: file.version });
+      patch(path, { saved: file.text, version, error: undefined });
+    } catch (e) { patch(path, { error: (e as Error).message }); }
+  };
+  const closeFile = (path: string) => {
+    const file = files.find((f) => f.path === path);
+    if (file && file.text !== file.saved && !confirm(`Close ${path} and lose what you have not saved?`)) return;
+    const rest = files.filter((f) => f.path !== path);
+    setFiles(rest);
+    if (active === path) setActive(rest[rest.length - 1]?.path ?? "");
+  };
+
+  const handEdits = () => call<Edits_>("GET", `/api/tasks/${id}/edits`);
+  // a follow-up or resume starts a fresh Sandbox, so anything only in this one is lost
+  const mayDiscard = async () => {
+    if (!task?.editor) return true;
+    const found = await handEdits().catch(() => null);
+    return !(found?.repos.length || unsaved) || confirm("You have hand edits that were not pushed. Carrying on discards them. Continue?");
   };
 
   if (missing) return <p className="p-8 text-dim">There is no such task.</p>;
@@ -117,98 +106,123 @@ export default function TaskView({ id }: { id: string }) {
   const finished = !live && task.status !== "paused";
   const list = steps(events);
   const l = line(task);
-  const chat = list.filter((x) => x.kind === "you" || x.kind === "agent" || x.kind === "note");
-  const work = list.filter((x) => x.kind === "run" || x.kind === "edits");
-  const tabs = [["worklog", "Worklog"], ["changes", `Changes${task.added + task.removed ? ` +${task.added} −${task.removed}` : ""}`],
-    ...(task.pull_requests.length ? [["pr", task.pull_requests.length > 1 ? `${task.pull_requests.length} PRs` : `PR${prNumber(task) ? " #" + prNumber(task) : ""}`]] : []),
-    ...(task.editor ? [["editor", "Editor"]] : []), ...(task.watch ? [["browser", "Browser"]] : [])];
-  const current = tabs.some(([k]) => k === tab) ? tab : "worklog";
-  const link = "inline-flex h-8 items-center gap-1.5 rounded-full bg-raised px-3 text-[13px] hover:bg-line";
+  const last = list[list.length - 1];
+  const link = "inline-flex h-7 items-center gap-1.5 rounded-md bg-raised px-2.5 text-xs hover:bg-line";
+  const takeOver = async (take: boolean) => { await act("browser", { control: take ? "person" : "agent" }); };
+
+  const chat = (
+    <section aria-label="Conversation" className="flex h-full min-h-0 min-w-0 flex-col">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5" onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
+        <div className="mx-auto flex max-w-2xl flex-col gap-3">
+          <p className="self-end max-w-[85%] rounded-2xl bg-side px-4 py-2.5 whitespace-pre-wrap">{task.request}</p>
+          {list.map((s) => s.kind === "you" ? <p key={s.key} className="self-end max-w-[85%] rounded-2xl bg-side px-4 py-2.5 whitespace-pre-wrap">{s.text}</p>
+            : s.kind === "agent" ? <Reply key={s.key} text={s.text!} />
+            : s.kind === "run" ? <Run key={s.key} s={s} running={live && s === last && s.output === undefined} />
+            : s.kind === "edits" ? <Edits key={s.key} s={s} live={live} act={act} />
+            : <p key={s.key} className="text-xs text-faint">{s.text}</p>)}
+          {task.kind === "ask" && task.reason && !live && <Reply text={task.reason} />}
+          {task.pending_approval && (
+            <div role="alert" className="rounded-xl border border-warn/60 bg-surface p-4">
+              <p className="flex items-center gap-2 font-medium"><ShieldAlert size={16} className="text-warn" aria-hidden />The agent wants to run a risky command</p>
+              <pre className="my-3 overflow-x-auto rounded-lg bg-side px-3 py-2 font-mono text-[13px] whitespace-pre-wrap break-words">{task.pending_approval.command}</pre>
+              <p className="mb-3 text-dim">{task.pending_approval.reason}</p>
+              <div className="flex gap-2"><Button primary onClick={() => act("approve", { allow: true })}>Approve</Button><Button onClick={() => act("approve", { allow: false })}>Reject</Button></div>
+            </div>)}
+          {task.pull_requests.map((p) => (
+            <a key={p.url} href={p.url} target="_blank" rel="noreferrer" className="flex items-center gap-3 rounded-xl border border-line bg-surface p-3 hover:bg-raised">
+              <GitPullRequest size={18} className="text-ok" aria-hidden /><span className="min-w-0 flex-1"><span className="block font-medium">{task.pull_requests.length > 1 ? `${shortName(p.repo)} ` : "Pull request "}{numberOf(p.url) ? `#${numberOf(p.url)}` : ""}</span><span className="block truncate text-xs text-faint">{p.url}</span></span>
+              <span className="text-xs tabular-nums"><span className="text-ok">+{p.added}</span> <span className="text-bad">−{p.removed}</span></span>
+            </a>))}
+          <div ref={end} />
+        </div>
+      </div>
+      <footer className="px-4 pb-4 pt-2">
+        <div className="mx-auto flex max-w-2xl flex-col gap-2">
+          <Problem text={error} />
+          {task.status === "paused" && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-dim">Paused. Pick a model and carry on:</span>
+              <select aria-label="Model" className="h-9 rounded-lg bg-raised px-3" value={pick} onChange={(e) => setPick(e.target.value)}>
+                {providers.map((p) => <option key={p.name} value={p.name}>{p.name} · {p.model}</option>)}
+              </select>
+              <Button primary onClick={async () => { if (await mayDiscard() && await act("switch-provider", { name: pick })) await act("resume"); }}>Switch and continue</Button>
+              <Button onClick={async () => { if (await mayDiscard()) await act("resume"); }}>Continue</Button>
+            </div>)}
+          {(live || (finished && task.pull_requests.length > 0)) && (
+            <form className="flex items-end gap-2 rounded-xl border border-line bg-surface p-2 focus-within:border-faint" onSubmit={async (e) => { e.preventDefault(); if (!text.trim()) return;
+              if (!live && !(await mayDiscard())) return;
+              if (await act(live ? "message" : "follow-up", live ? { text } : { message: text })) setText(""); }}>
+              <textarea aria-label={live ? "Message the agent" : "More work on this pull request"} rows={2} className="block w-full resize-none bg-transparent px-2 py-1 outline-none placeholder:text-faint" value={text} onChange={(e) => setText(e.target.value)}
+                placeholder={live ? "Tell the agent something. It reads this before its next step." : "Ask for more work on this pull request"}
+                onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit(); }} />
+              {live && <button type="button" aria-label="Stop" title="Stop" onClick={() => act("stop")} className="grid size-8 shrink-0 place-items-center rounded-lg bg-raised hover:bg-line"><Square size={13} /></button>}
+              <button aria-label="Send" className="grid size-8 shrink-0 place-items-center rounded-lg bg-accent text-side hover:brightness-110 disabled:opacity-30" disabled={!text.trim()}><ArrowUp size={16} /></button>
+            </form>)}
+        </div>
+      </footer>
+    </section>
+  );
+
+  const resize = (next: number) => { const w = Math.max(300, Math.min(next, innerWidth - 600)); setWidth(w); localStorage.setItem("chat-width", String(w)); };
 
   return (
-    <div className="flex h-full flex-col">
-      <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line px-5 py-3">
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate text-base font-semibold">{title(task)}</h1>
-          <p className={`flex items-center gap-1.5 text-xs ${toneText[l.tone]}`}><ToneDot tone={l.tone} />{l.text}<span className="text-faint">· {task.repo}</span></p>
-        </div>
-        {task.pull_requests.map((p) => <a key={p.url} href={p.url} target="_blank" rel="noreferrer" className={link}><GitPullRequest size={13} className="text-ok" aria-hidden />{task.pull_requests.length > 1 ? `${shortName(p.repo)} ` : ""}{numberOf(p.url) ? `#${numberOf(p.url)}` : "Pull request"}</a>)}
-        {live && task.browser && <Button className="h-8 text-[13px]" aria-pressed={task.browser === "person"} onClick={async () => { const take = task.browser !== "person";
-          if (await act("browser", { control: take ? "person" : "agent" }) && take) setTab("browser"); }}>{task.browser === "person" ? "Hand browser back" : "Take over browser"}</Button>}
-        {live && <>
-          <Button className="h-8 text-[13px]" aria-pressed={task.mode === "review"} onClick={() => act("mode", { mode: task.mode === "review" ? "auto" : "review" })}><Eye size={13} aria-hidden />Review {task.mode === "review" ? "on" : "off"}</Button>
-          <Button className="h-8 text-[13px]" onClick={() => act("stop")}><Square size={13} aria-hidden />Stop</Button></>}
-        <button className={`${link} lg:hidden`} onClick={() => setSide(!side)} aria-pressed={side}>{side ? "Conversation" : "Details"}</button>
-      </header>
+    <LiveContext.Provider value={{ task, files, active, openFile, setActive, closeFile, save, takeOver,
+      edit: (path, value) => patch(path, { text: value }),
+      reload: (path) => { read(path).then((f) => patch(path, { ...f, error: undefined })).catch((e) => patch(path, { error: e.message })); },
+      startSandbox: async () => {
+        setError("");
+        try { const { notes } = await call<{ notes: string[] }>("POST", `/api/tasks/${id}/sandbox`, {}); setFiles([]); setActive(""); if (notes.length) setError(notes.join("\n")); await poll(); }
+        catch (e) { setError((e as Error).message); }
+      } }}>
+      <div className="flex h-full min-h-0 flex-col">
+        <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-4 py-2">
+          <div className="min-w-40 flex-1">
+            <h1 className="truncate text-sm font-semibold">{title(task)}</h1>
+            <p className={`flex items-center gap-1.5 truncate text-xs ${toneText[l.tone]}`}><ToneDot tone={l.tone} />{l.text}<span className="text-faint">· {task.repo}</span></p>
+          </div>
+          {task.pull_requests.map((p) => <a key={p.url} href={p.url} target="_blank" rel="noreferrer" className={link}><GitPullRequest size={13} className="text-ok" aria-hidden />{task.pull_requests.length > 1 ? `${shortName(p.repo)} ` : ""}{numberOf(p.url) ? `#${numberOf(p.url)}` : "Pull request"}</a>)}
+          {task.status === "pull_request_opened" && task.editor && (
+            <button className={link} onClick={async () => { setError(""); try { setPushing(await handEdits()); dialog.current?.showModal(); } catch (e) { setError((e as Error).message); } }}><Upload size={13} aria-hidden />Push my changes</button>)}
+          {live && <button className={link} aria-pressed={task.mode === "review"} onClick={() => act("mode", { mode: task.mode === "review" ? "auto" : "review" })}><Eye size={13} aria-hidden />Review {task.mode === "review" ? "on" : "off"}</button>}
+          <div role="toolbar" aria-label="Panes" className="flex gap-0.5 rounded-lg bg-side p-0.5">
+            {!wide && <button aria-label="Conversation" aria-pressed={!narrow} onClick={() => setNarrow(null)} className={`rounded-md p-1.5 ${!narrow ? "bg-raised text-ink" : "text-faint"}`}><MessageSquare size={15} /></button>}
+            {(Object.keys(PANES) as PaneId[]).map((p) => {
+              const Icon = ICONS[p], on = wide ? open.includes(p) : narrow === p;
+              return <button key={p} aria-label={PANES[p]} title={PANES[p]} aria-pressed={on}
+                onClick={() => !wide ? setNarrow(p) : on ? dock.current?.getPanel(p)?.api.close() : show(p)}
+                className={`rounded-md p-1.5 ${on ? "bg-raised text-ink" : "text-faint hover:text-ink"}`}><Icon size={15} /></button>;
+            })}
+          </div>
+        </header>
 
-      <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(340px,5fr)_minmax(0,7fr)]">
-        <section aria-label="Conversation" className={`${side ? "hidden" : "flex"} min-h-0 flex-col lg:flex lg:border-r lg:border-line`}>
-          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-6" onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
-            <div className="mx-auto flex max-w-2xl flex-col gap-4">
-              <p className="self-end max-w-[85%] rounded-2xl bg-raised px-4 py-3 whitespace-pre-wrap">{task.request}</p>
-              {chat.map((s) => s.kind === "you" ? <p key={s.key} className="self-end max-w-[85%] rounded-2xl bg-raised px-4 py-3 whitespace-pre-wrap">{s.text}</p>
-                : s.kind === "agent" ? <p key={s.key} className="whitespace-pre-wrap">{s.text}</p>
-                : <p key={s.key} className="text-xs text-faint">{s.text}</p>)}
-              {work.length > 0 && <button onClick={() => { setTab("worklog"); setSide(true); }} className="self-start rounded-full bg-surface px-3 py-1.5 text-xs text-dim hover:text-ink">{work.length} steps in the worklog</button>}
-              {task.reason && !live && <p className={task.kind === "ask" ? "whitespace-pre-wrap rounded-2xl bg-surface p-4" : "text-dim"}>{task.reason}</p>}
-              {task.pending_approval && (
-                <div role="alert" className="rounded-xl bg-surface p-4">
-                  <p className="flex items-center gap-2 font-medium"><ShieldAlert size={16} className="text-warn" aria-hidden />The agent wants to run a risky command</p>
-                  <pre className="my-3 overflow-x-auto rounded-lg bg-ground px-3 py-2 font-mono text-[13px] whitespace-pre-wrap break-words">{task.pending_approval.command}</pre>
-                  <p className="mb-3 text-dim">{task.pending_approval.reason}</p>
-                  <div className="flex gap-2"><Button primary onClick={() => act("approve", { allow: true })}>Approve</Button><Button onClick={() => act("approve", { allow: false })}>Reject</Button></div>
-                </div>)}
-              {task.pull_requests.map((p) => (
-                <a key={p.url} href={p.url} target="_blank" rel="noreferrer" className="flex items-center gap-3 rounded-xl bg-surface p-4 hover:bg-raised">
-                  <GitPullRequest size={18} className="text-ok" aria-hidden /><span className="min-w-0 flex-1"><span className="block font-medium">{task.pull_requests.length > 1 ? `${shortName(p.repo)} ` : "Pull request "}{numberOf(p.url) ? `#${numberOf(p.url)}` : ""}</span><span className="block truncate text-dim">{p.url}</span></span>
-                  <span className="text-xs tabular-nums"><span className="text-ok">+{p.added}</span> <span className="text-bad">−{p.removed}</span></span>
-                </a>))}
-              <div ref={end} />
-            </div>
+        {wide ? (
+          <div className="flex min-h-0 flex-1">
+            <div style={open.length ? { width } : undefined} className={open.length ? "shrink-0" : "min-w-0 flex-1"}>{chat}</div>
+            {open.length > 0 && <div role="separator" aria-orientation="vertical" aria-label="Resize conversation" aria-valuenow={width} tabIndex={0}
+              className="w-1 shrink-0 cursor-col-resize border-l border-line hover:bg-accent/50"
+              onKeyDown={(e) => { if (e.key === "ArrowLeft") resize(width - 30); if (e.key === "ArrowRight") resize(width + 30); }}
+              onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+              onPointerMove={(e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) resize(e.clientX - e.currentTarget.parentElement!.getBoundingClientRect().left); }} />}
+            <div className={open.length ? "min-w-0 flex-1" : "w-0 overflow-hidden"}><Panes onReady={(api) => { dock.current = api; }} onPanes={setOpen} /></div>
           </div>
-          {(live || task.status === "paused" || (finished && task.pull_requests.length > 0)) && (
-            <footer className="border-t border-line px-5 py-4">
-              <div className="mx-auto flex max-w-2xl flex-col gap-3">
-                <Problem text={error} />
-                {task.status === "paused" && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-dim">Paused. Pick a model and carry on:</span>
-                    <select aria-label="Model" className="h-9 rounded-full bg-raised px-3" value={pick} onChange={(e) => setPick(e.target.value)}>
-                      {providers.map((p) => <option key={p.name} value={p.name}>{p.name} · {p.model}</option>)}
-                    </select>
-                    <Button primary onClick={async () => { if (await act("switch-provider", { name: pick })) await act("resume"); }}>Switch and continue</Button>
-                    <Button onClick={() => act("resume")}>Continue</Button>
-                  </div>)}
-                {(live || finished) && (
-                  <form className="flex items-end gap-2 rounded-2xl bg-surface p-2 ring-1 ring-line focus-within:ring-dim" onSubmit={async (e) => { e.preventDefault(); if (!text.trim()) return;
-                    if (await act(live ? "message" : "follow-up", live ? { text } : { message: text })) setText(""); }}>
-                    <textarea aria-label={live ? "Message the agent" : "More work on this pull request"} rows={2} className="block w-full resize-none bg-transparent px-2 py-1.5 outline-none placeholder:text-faint" value={text} onChange={(e) => setText(e.target.value)}
-                      placeholder={live ? "Tell the agent something. It reads this before its next step." : "Ask for more work on this pull request"}
-                      onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit(); }} />
-                    <button aria-label="Send" className="grid size-8 shrink-0 place-items-center rounded-full bg-ink text-ground hover:bg-white disabled:opacity-30" disabled={!text.trim()}><ArrowUp size={16} /></button>
-                  </form>)}
-              </div>
-            </footer>)}
-        </section>
+        ) : <div className="min-h-0 flex-1">{narrow ? <Panes only={narrow} /> : chat}</div>}
 
-        <section aria-label="Details" className={`${side ? "flex" : "hidden"} min-h-0 min-w-0 flex-col lg:flex`}>
-          <div role="tablist" className="flex gap-1 overflow-x-auto border-b border-line px-3 py-2">
-            {tabs.map(([k, name]) => <button key={k} role="tab" aria-selected={current === k} onClick={() => setTab(k)}
-              className={`shrink-0 rounded-lg px-3 py-1.5 text-[13px] ${current === k ? "bg-raised text-ink" : "text-dim hover:text-ink"}`}>{name}</button>)}
+        <dialog ref={dialog} aria-label="Push my changes" className="m-auto w-[min(44rem,92vw)] rounded-xl border border-line bg-surface p-4 text-ink backdrop:bg-black/60">
+          {!pushing?.repos.length ? <p className="mb-4 text-dim">There are no hand edits to push.</p> : <>
+            <p className="mb-3 text-dim">This is added to the pull request as one commit. The agent has not tested it.</p>
+            <div className="mb-4 max-h-[55vh] overflow-auto rounded-lg border border-line bg-side font-mono text-xs">
+              {pushing.repos.map((r) => parse(r.patch).map((f) => (
+                <div key={r.repo + f.path}>
+                  <p className="sticky top-0 bg-raised px-3 py-1">{pushing.repos.length > 1 ? `${shortName(r.repo)}/` : ""}{f.path}</p>
+                  {f.lines.map((x, i) => <div key={i} className={`whitespace-pre px-3 ${x.kind === "add" ? "bg-ok/10" : x.kind === "del" ? "bg-bad/10" : "text-faint"}`}>{x.kind === "add" ? "+" : x.kind === "del" ? "−" : " "}{x.text}</div>)}
+                </div>)))}
+            </div></>}
+          <div className="flex justify-end gap-2">
+            <Button onClick={() => dialog.current?.close()}>Close</Button>
+            {!!pushing?.repos.length && <Button primary onClick={async () => { dialog.current?.close(); await act("push-edits", { version: pushing.version }); }}>Push to pull request</Button>}
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            {current === "worklog" && (work.length === 0 ? <p className="p-6 text-dim">Nothing done yet. Commands and edits appear here as the agent works.</p>
-              : <div className="flex flex-col gap-3 p-4">{work.map((s) => s.kind === "run" ? <Run key={s.key} s={s} /> : <Edits key={s.key} s={s} live={live} act={act} />)}</div>)}
-            {current === "changes" && <Diff id={id} version={`${task.updated}`} />}
-            {current === "pr" && <ul className="flex flex-col gap-3 p-6">{task.pull_requests.map((p) => (
-              <li key={p.url} className="flex items-center gap-4"><span className="min-w-0 flex-1 truncate">{p.repo}</span>
-                <span className="text-xs tabular-nums"><span className="text-ok">+{p.added}</span> <span className="text-bad">−{p.removed}</span></span>
-                <a href={p.url} target="_blank" rel="noreferrer" className={link}>Open on GitHub</a></li>))}</ul>}
-            {current === "editor" && <iframe title="Editor" src={`/editor/${task.id}/`} className="h-full w-full border-0" />}
-            {current === "browser" && <iframe title="Browser" src={`/browser/${task.id}/`} className="h-full w-full border-0" />}
-          </div>
-        </section>
+        </dialog>
       </div>
-    </div>
+    </LiveContext.Provider>
   );
 }

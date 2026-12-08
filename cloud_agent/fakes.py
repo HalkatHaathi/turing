@@ -5,6 +5,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import weakref
 import secrets
@@ -12,6 +13,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from contextlib import contextmanager
 from pathlib import Path
+
+from .live import TERMINAL
 
 COMMAND_TIMEOUT = 120
 
@@ -57,12 +60,19 @@ class LocalSandbox:
         port, headers = self._stand_in()
         return port, headers, "password=secret"
 
+    def terminal(self):
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.root.parent), "PS1": "$ "}
+        return subprocess.Popen([sys.executable, "-u", "-c", TERMINAL], cwd=self.root, env=env,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
     def browser(self, action, args):
         """A stand-in for the browser: (text, picture or None)."""
         if action == "screenshot":
             return "screenshot taken", base64.b64encode(b"JPEG").decode()
         if action == "text":
             return "Page text: hello from the page", None
+        if action == "url":
+            return "http://fake.test/", None
         return f"{action} {json.dumps(args, sort_keys=True)}", None
 
     def _stand_in(self):

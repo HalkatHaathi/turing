@@ -13,7 +13,7 @@ export default function Home({ tasks }: { tasks: Task[] | null }) {
   }, []);
   const steps = [
     { name: "Add a model provider", href: "#/settings", done: !!providers?.length },
-    { name: "Start your first session", href: "#/", done: !!tasks?.some((t) => t.kind === "task") },
+    { name: "Start your first Task", href: "#/", done: !!tasks?.some((t) => t.kind === "task") },
     { name: "Get a pull request", href: "#/review", done: !!tasks?.some((t) => t.pull_request) },
     { name: "Ask about a codebase", href: "#/ask", done: !!tasks?.some((t) => t.kind === "ask") },
     { name: "Schedule an automation", href: "#/automations", done: !!autos?.length },

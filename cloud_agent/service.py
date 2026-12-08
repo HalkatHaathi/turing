@@ -13,6 +13,7 @@ from . import changes, loop, repos
 from .automations import Automations
 from .events import EventLog
 from .git import git, patch_since, paths
+from .live import LiveView
 from .testing import Testing
 
 # what a repository says to agents, read at the start of each stretch of work (at most this many characters each)
@@ -48,7 +49,7 @@ def _task_workflow(task_id):
         _live._drive(task_id)
 
 
-class TaskService:
+class TaskService(LiveView):
     """The one public way to submit Tasks and see what happened to them."""
 
     def __init__(self, db_path, provider, new_sandbox, github, clock=time.monotonic, max_running=MAX_RUNNING,
@@ -67,6 +68,7 @@ class TaskService:
         self.keep = keep  # whether a Sandbox outlives its work, for the editor
         self._boxes = {}  # Task id -> its Sandbox, while it is kept
         self._boxes_lock = threading.Lock()
+        self._opening = set()  # Tasks whose Sandbox is being started for looking around
         self._closing = threading.Event()
         if keep:
             threading.Thread(target=self._sweeper, daemon=True).start()
@@ -244,7 +246,7 @@ class TaskService:
     def has_viewer(self, task_id):
         with self._boxes_lock:
             box = self._boxes.get(task_id)
-        return box is not None and hasattr(box["sandbox"], "viewer") and loop.has_browser(self.events(task_id)) is not None
+        return box is not None and hasattr(box["sandbox"], "viewer")
 
     def take_over(self, task_id, on):
         """Take the browser from the agent (its calls are then refused), or give it back."""
@@ -363,6 +365,8 @@ class TaskService:
 
     def _finish(self, task_id, status, **data):
         self.log.append(task_id, "finished", status=status, **data)
+        if status == "pull_request_opened":
+            self._rest(task_id)
 
     def open_draft(self, task_id):
         """Open a draft pull request from the saved work of a Task that could not finish."""

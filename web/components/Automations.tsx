@@ -29,7 +29,7 @@ export default function Automations() {
 
   return (
     <Page title="Automations">
-      <p className="-mt-5 mb-8 text-dim">A schedule starts a session on its own, every hour, day or week, as you. Schedules run while the server is up.</p>
+      <p className="-mt-5 mb-8 text-dim">A schedule starts a Task on its own, every hour, day or week, as you. Schedules run while the server is up.</p>
       <section aria-labelledby="mine" className="mb-10">
         <h2 id="mine" className="mb-2 text-xs text-faint">Your automations</h2>
         <ul className="divide-y divide-line rounded-2xl bg-surface">
@@ -53,7 +53,7 @@ export default function Automations() {
           <input className={field} aria-label="Name" placeholder="Name" value={form.name} onChange={set("name")} required />
           <input className={field} aria-label="Repository" placeholder="owner/name" value={form.repo} onChange={set("repo")} required />
           <input className={`${field} sm:col-span-2`} aria-label="Attached repositories" placeholder="Attached repositories (names, optional)" value={form.attach} onChange={set("attach")} />
-          <textarea className={`${field} min-h-24 resize-y sm:col-span-2`} aria-label="Request" placeholder="What should each session do?" value={form.request} onChange={set("request")} required />
+          <textarea className={`${field} min-h-24 resize-y sm:col-span-2`} aria-label="Request" placeholder="What should each Task do?" value={form.request} onChange={set("request")} required />
           <select className={field} aria-label="How often" value={form.every} onChange={set("every")}><option value="hour">Every hour</option><option value="day">Every day</option><option value="week">Every week</option></select>
           <select className={field} aria-label="Model" value={form.provider} onChange={set("provider")}>{providers.map((p) => <option key={p.name} value={p.name}>{p.name} · {p.model}</option>)}</select>
           <div className="sm:col-span-2"><Button primary disabled={!form.provider}>Create automation</Button></div>

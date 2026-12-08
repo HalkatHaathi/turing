@@ -13,11 +13,11 @@ export function Status({ status }: { status: string }) {
 }
 
 export const Button = ({ primary, className = "", ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean }) => (
-  <button {...rest} className={`inline-flex h-9 items-center gap-2 rounded-full px-4 text-sm font-medium disabled:opacity-40 ${
-    primary ? "bg-ink text-ground hover:bg-white" : "bg-raised text-ink hover:bg-line"} ${className}`} />
+  <button {...rest} className={`inline-flex h-9 items-center gap-2 rounded-lg px-3.5 text-sm font-medium disabled:opacity-40 ${
+    primary ? "bg-accent text-side hover:brightness-110" : "bg-raised text-ink hover:bg-line"} ${className}`} />
 );
 
-export const field = "w-full rounded-xl bg-surface px-3.5 py-2.5 text-ink placeholder:text-faint outline-none ring-1 ring-line focus:ring-dim";
+export const field = "w-full rounded-lg bg-surface px-3.5 py-2.5 text-ink placeholder:text-faint outline-none ring-1 ring-line focus:ring-dim";
 
 export const Problem = ({ text }: { text: string }) => text ? <p role="alert" className="text-sm text-bad">{text}</p> : null;
 
@@ -36,4 +36,4 @@ export const Page = ({ title, children, wide }: { title: string; children: React
 );
 
 export const Chip = ({ children }: { children: React.ReactNode }) =>
-  <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-raised px-3 text-[13px] text-dim">{children}</span>;
+  <span className="inline-flex h-8 items-center gap-1.5 rounded-md bg-raised px-3 text-[13px] text-dim">{children}</span>;

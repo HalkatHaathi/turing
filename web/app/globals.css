@@ -1,24 +1,61 @@
 @import "tailwindcss";
+@import "highlight.js/styles/github-dark-dimmed.css";
 
 @theme {
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
-  --color-ground: #0c0d0f;
-  --color-surface: #15171a;
-  --color-raised: #1d2024;
-  --color-line: #23262b;
-  --color-ink: #ececee;
-  --color-dim: #9a9ea6;
-  --color-faint: #6b6f77;
-  --color-ok: #c6f24e;
-  --color-warn: #f2b84e;
-  --color-bad: #f27a6b;
-  --radius-card: 14px;
+  --color-ground: #262624;
+  --color-side: #1f1e1d;
+  --color-surface: #2d2d2b;
+  --color-raised: #383835;
+  --color-line: #41413d;
+  --color-ink: #f0eee6;
+  --color-dim: #bab8ae;
+  --color-faint: #908e86;
+  --color-accent: #d97757;
+  --color-ok: #8fc27a;
+  --color-warn: #dfae55;
+  --color-bad: #ea8076;
 }
 
-html, body { background: var(--color-ground); color: var(--color-ink); }
+html, body { background: var(--color-ground); color: var(--color-ink); color-scheme: dark; }
 body { font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
-::selection { background: #c6f24e33; }
-:focus-visible { outline: 2px solid var(--color-ink); outline-offset: 2px; }
+::selection { background: #d9775744; }
+:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
 button, a, select { transition: background-color .12s, color .12s; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* the agent's replies */
+.prose { overflow-wrap: anywhere; line-height: 1.65; }
+.prose > * + * { margin-top: .75em; }
+.prose h1, .prose h2, .prose h3 { font-weight: 600; margin-top: 1.25em; }
+.prose ul { list-style: disc; padding-left: 1.4em; }
+.prose ol { list-style: decimal; padding-left: 1.4em; }
+.prose a { color: var(--color-accent); text-decoration: underline; }
+.prose code { font-family: var(--font-mono); font-size: .9em; background: var(--color-raised); border-radius: 4px; padding: .1em .35em; }
+.prose pre { background: var(--color-side); border: 1px solid var(--color-line); border-radius: 8px; overflow-x: auto; }
+.prose pre code { display: block; background: transparent; padding: .75em 1em; overflow-wrap: normal; }
+.prose table { display: block; overflow-x: auto; border-collapse: collapse; }
+.prose th, .prose td { border: 1px solid var(--color-line); padding: .3em .7em; text-align: left; }
+.prose blockquote { border-left: 3px solid var(--color-line); padding-left: 1em; color: var(--color-dim); }
+
+/* the Panes */
+.dockview-theme-dark {
+  --dv-group-view-background-color: var(--color-ground);
+  --dv-tabs-and-actions-container-background-color: var(--color-side);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--color-ground);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--color-side);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--color-ground);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--color-side);
+  --dv-activegroup-visiblepanel-tab-color: var(--color-ink);
+  --dv-activegroup-hiddenpanel-tab-color: var(--color-faint);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--color-dim);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--color-faint);
+  --dv-separator-border: var(--color-line);
+  --dv-tab-divider-color: var(--color-line);
+  --dv-drag-over-background-color: #d9775726;
+  --dv-tabs-and-actions-container-height: 32px;
+  --dv-tabs-and-actions-container-font-size: 12.5px;
+}
+.cm-editor { height: 100%; font-size: 12.5px; }
+.cm-editor .cm-scroller { font-family: var(--font-mono); }

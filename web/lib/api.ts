@@ -1,6 +1,6 @@
 export type Task = {
   id: string; repo: string; request: string; creator?: string; status: string; reason?: string;
-  mode?: "review" | "auto"; editor?: boolean; watch?: boolean; browser?: "agent" | "person" | null; pull_request?: string; draft_available?: boolean; provider?: string;
+  mode?: "review" | "auto"; editor?: boolean; watch?: boolean; mine?: boolean; browser?: "agent" | "person" | null; pull_request?: string; draft_available?: boolean; provider?: string;
   pending_approval?: { id: string; command: string; reason: string } | null;
   created: number; updated: number; kind: "task" | "ask"; added: number; removed: number;
   attach: string[]; pull_requests: { repo: string; url: string; added: number; removed: number }[];
@@ -33,7 +33,7 @@ export function ago(seconds: number) {
 }
 
 export type Tone = "live" | "warn" | "ok" | "bad" | "dim";
-// The one line a session shows under its title, as in the list of recent sessions.
+// The one line a Task shows under its title in the sidebar.
 export function line(t: Task): { text: string; tone: Tone } {
   const many = t.pull_requests?.length > 1;
   const pr = many ? ` · ${t.pull_requests.length} PRs` : prNumber(t) ? ` · PR ${prNumber(t)}` : "";

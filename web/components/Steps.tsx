@@ -1,0 +1,99 @@
+"use client";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import rehypeHighlight from "rehype-highlight";
+import { ChevronRight, FileDiff, FilePen, FileText, FlaskConical, Globe, LoaderCircle, SquareTerminal, Wrench } from "lucide-react";
+import { Edit, Ev } from "@/lib/api";
+import { Button } from "./bits";
+
+export type Step = { key: number; kind: "you" | "agent" | "run" | "note" | "edits"; files?: Edit[]; text?: string; tool?: string; title?: string; body?: string; output?: string };
+
+const describe = (c: { name: string; input: Record<string, unknown> }) => {
+  const i = c.input, tool = c.name;
+  if (tool.startsWith("browser_")) return { tool, title: "Browser " + tool.slice(8), body: Object.values(i).join(" ") };
+  if (typeof i.command === "string") return { tool, title: tool === "run_command" ? "Ran" : tool.replace(/_/g, " "), body: i.command };
+  if (typeof i.path === "string") return { tool, title: tool === "read_file" ? "Read" : tool === "write_file" ? "Wrote" : tool.replace(/_/g, " "), body: i.path };
+  return { tool, title: tool.replace(/_/g, " "), body: JSON.stringify(i) };
+};
+
+// The Event log is long and technical; the page shows what a person would want to follow.
+export function steps(events: Ev[]): Step[] {
+  const outputs = new Map<string, string>();
+  for (const e of events) if (e.type === "tool_result") outputs.set(e.id as string, e.output ?? "");
+  const out: Step[] = [];
+  const open = new Map<string, Edit>(); // the latest edit of each file, which a decision settles
+  events.forEach((e, key) => {
+    const note = (text: string) => out.push({ key, kind: "note", text });
+    if (e.type === "browser_taken") note("You took over the browser");
+    if (e.type === "browser_returned") note("You handed the browser back");
+    if (e.type === "message" || e.type === "followup") out.push({ key, kind: "you", text: e.text });
+    else if (e.type === "reply") {
+      if (e.text) out.push({ key, kind: "agent", text: e.text });
+      for (const c of e.tool_calls ?? []) out.push({ key: key + out.length / 1e6, kind: "run", ...describe(c), output: outputs.get(c.id) });
+    }
+    else if (e.type === "change") {
+      const files = (e.files ?? []).map((f) => ({ ...f }));
+      files.forEach((f) => open.set(f.path, f));
+      out.push({ key, kind: "edits", files });
+    }
+    else if (e.type === "review" && e.decision === "accept") { const f = open.get(e.path ?? ""); if (f) f.decision = "accepted"; }
+    else if (e.type === "reverted") { const f = open.get(e.path ?? ""); if (f) f.decision = "reverted"; }
+    else if (e.type === "hand_edits_pushed") note(`Your hand edits were pushed (+${e.added} −${e.removed}), untested`);
+    else if (e.type === "approval_requested") note(`Waiting for approval: ${e.command ?? ""}`);
+    else if (e.type === "approval") note(e.allow ? "Approved" : "Rejected");
+    else if (e.type === "provider_switched") note(`Switched to ${e.name}`);
+    else if (e.type === "stop_requested") note("Stop requested");
+    else if (e.type === "comments") note(`${(e.items as unknown[]).length} comments on the pull request passed to the agent${e.skipped ? `, ${e.skipped} not (bots, or people without write access to a public repository)` : ""}`);
+    else if (e.type === "base_moved") note("The repository changed meanwhile: starting again from its latest code");
+    else if (e.type === "renewed") note(`The earlier pull request was ${e.state === "merged" ? "merged" : "closed"}: working from the latest code on a new branch`);
+    else if (e.type === "interrupted") note(e.reason ?? "Interrupted");
+    else if (e.type === "feedback") note(e.text ?? "");
+    else if (e.type === "finished" && e.reason) note(e.reason);
+  });
+  return out;
+}
+
+export const Reply = ({ text }: { text: string }) => (
+  <div className="prose"><Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]}
+    components={{ a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer" /> }}>{text}</Markdown></div>
+);
+
+const iconFor = (tool = "") => tool.startsWith("browser_") ? Globe : tool === "read_file" ? FileText : tool.startsWith("write") ? FilePen
+  : tool.includes("test") ? FlaskConical : tool.includes("command") ? SquareTerminal : Wrench;
+
+export function Run({ s, running }: { s: Step; running: boolean }) {
+  const Icon = running ? LoaderCircle : iconFor(s.tool);
+  return (
+    <details className="group">
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md py-0.5 text-[13px] text-dim hover:text-ink [&::-webkit-details-marker]:hidden">
+        <Icon size={14} className={`shrink-0 ${running ? "animate-spin text-accent" : "text-faint"}`} aria-hidden />
+        <span className="shrink-0">{s.title}</span>
+        <span className="min-w-0 truncate font-mono text-xs text-faint">{s.body}</span>
+        <ChevronRight size={13} className="shrink-0 text-faint group-open:rotate-90" aria-hidden />
+      </summary>
+      <div className="mt-1 overflow-hidden rounded-lg border border-line bg-side font-mono text-xs">
+        <pre className="max-h-60 overflow-auto px-3 py-2 whitespace-pre-wrap break-words">{s.body}</pre>
+        {s.output !== undefined && <pre className="max-h-80 overflow-auto border-t border-line px-3 py-2 whitespace-pre-wrap break-words text-dim">{s.output || "(no output)"}</pre>}
+      </div>
+    </details>
+  );
+}
+
+export function Edits({ s, live, act }: { s: Step; live: boolean; act: (what: string, body: object) => Promise<boolean> }) {
+  return (
+    <ul className="divide-y divide-line rounded-lg border border-line" aria-label="Edits to review">
+      {s.files!.map((f) => (
+        <li key={f.path} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
+          <FileDiff size={14} className="shrink-0 text-faint" aria-hidden />
+          <span className="min-w-0 flex-1 truncate font-mono text-xs">{f.path}</span>
+          <span className="text-xs text-faint">{f.status}{f.by === "command" ? " by a command" : ""}</span>
+          <span className="text-xs tabular-nums"><span className="text-ok">+{f.added}</span> <span className="text-bad">−{f.removed}</span></span>
+          {f.decision ? <span className="text-xs text-dim">{f.decision === "accepted" ? "Accepted" : "Reverted"}</span>
+            : live && <span className="flex gap-1.5">
+              <Button className="h-6 px-2 text-xs" onClick={() => act("review", { path: f.path, decision: "accept" })}>Accept</Button>
+              <Button className="h-6 px-2 text-xs" onClick={() => act("review", { path: f.path, decision: "reject" })}>Reject</Button>
+            </span>}
+        </li>))}
+    </ul>
+  );
+}

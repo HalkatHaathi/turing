@@ -3,15 +3,21 @@
 Serve only on this machine and let `tailscale serve` put it on the tailnet: it adds the
 Tailscale-User-Login header, and no other way in may reach this port.
 """
+import base64
+import hashlib
 import json
 import http.client
 import mimetypes
 import select
 import socket
+import struct
+import threading
 import posixpath
 import re
+import subprocess
 import time
 import urllib.parse
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -53,6 +59,35 @@ def _words(value):
     if not isinstance(value, str):
         raise ValueError("send the words as text")
     return value
+
+
+_WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+MAX_MESSAGE = 1_000_000
+
+
+def _frame(data, opcode=2):
+    size = len(data)
+    head = bytes([size]) if size < 126 else b"\x7e" + struct.pack(">H", size) if size < 65536 \
+        else b"\x7f" + struct.pack(">Q", size)
+    return bytes([0x80 | opcode]) + head + data
+
+
+def _message(stream):
+    """(opcode, payload) of one WebSocket frame from a browser, or (8, b"") at the end."""
+    head = stream.read(2)
+    if len(head) < 2 or not head[0] & 0x80 or not head[1] & 0x80:  # whole, masked frames only
+        return 8, b""
+    size = head[1] & 0x7f
+    if size > 125:
+        size = int.from_bytes(stream.read(2 if size == 126 else 8), "big")
+    if size > MAX_MESSAGE:
+        return 8, b""
+    mask, data = stream.read(4), stream.read(size)
+    return head[0] & 0x0f, bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+
+
+class _Server(ThreadingHTTPServer):
+    request_queue_size = 128  # a page asks for many files at once; the default of 5 resets some of them
 
 
 def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, dev_user=None):
@@ -113,7 +148,8 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                 return self.send(502, {"error": "the editor did not start"})
             if kind == "viewer" and rest == "/":  # in with the password that only the Host knows
                 where = f"{prefix}/vnc.html?autoconnect=1&resize=scale&path={parts[0]}/{task_id}/websockify&{query[0]}"
-                if service.task(task_id)["browser"] != "person":
+                task = service.task(task_id)
+                if task["status"] in ("queued", "running") and task["browser"] != "person":
                     where += "&view_only=1"  # watching only, until the creator has taken over
                 self.send_response(302)
                 self.send_header("Location", where)
@@ -154,6 +190,79 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
             if self.command != "HEAD":
                 self.wfile.write(data)
 
+        def terminal(self, person, task_id):
+            """A shell in the Task's Sandbox over a WebSocket, for its creator, from this site's own page only."""
+            origin, key = self.headers.get("Origin"), self.headers.get("Sec-WebSocket-Key")
+            if not origin or urllib.parse.urlsplit(origin).netloc != self.headers.get("Host"):
+                return self.send(403, {"error": "another site may not act for you"})
+            if self.headers.get("Upgrade", "").lower() != "websocket" or not key:
+                return self.send(400, {"error": "the terminal speaks only over a WebSocket"})
+            try:
+                shell = service.open_terminal(task_id, person)
+            except PermissionError as error:
+                return self.send(403, {"error": str(error)})
+            except (KeyError, LookupError) as error:
+                return self.send(404, {"error": "this Task has no Sandbox in use"})
+            except ValueError as error:
+                return self.send(409, {"error": str(error)})
+            self.close_connection = True
+            accept = base64.b64encode(hashlib.sha1((key + _WS_MAGIC).encode()).digest()).decode()
+            self.wfile.write(f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                             f"Sec-WebSocket-Accept: {accept}\r\n\r\n".encode())
+            self.wfile.flush()
+            sending = threading.Lock()
+
+            def send(data, opcode=2):
+                with sending:
+                    self.connection.sendall(_frame(data, opcode))
+
+            def output():
+                touched = time.monotonic()
+                try:
+                    while True:
+                        ready = select.select([shell.stdout], [], [], 30)[0]
+                        if time.monotonic() - touched > 60:  # an open terminal is not idle
+                            service.touch(task_id)
+                            touched = time.monotonic()
+                        if not ready:
+                            continue
+                        data = shell.stdout.read1(65536)
+                        if not data:
+                            break
+                        send(data)
+                    send(b"", 8)
+                    self.connection.shutdown(socket.SHUT_RDWR)  # the reader below then ends too
+                except (OSError, ValueError):
+                    pass
+
+            reader = threading.Thread(target=output, daemon=True)
+            reader.start()
+            try:
+                while True:
+                    opcode, data = _message(self.rfile)
+                    if opcode == 8:
+                        break
+                    if opcode == 9:
+                        send(data, 10)
+                    elif opcode in (1, 2):
+                        asked = json.loads(data)
+                        size = asked.get("resize")
+                        clean = {"resize": [max(1, min(int(n), 1000)) for n in size[:2]]} if size \
+                            else {"in": str(asked.get("in", ""))}
+                        shell.stdin.write((json.dumps(clean) + "\n").encode())  # one line, whatever was sent
+                        shell.stdin.flush()
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass
+            finally:
+                with suppress(OSError):
+                    shell.stdin.close()  # the shell is hung up
+                try:
+                    shell.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    shell.kill()
+                reader.join(timeout=5)
+                shell.stdout.close()
+
         def tunnel(self, task_id, port, line, headers):
             try:
                 upstream = socket.create_connection(("127.0.0.1", port), timeout=10)
@@ -186,6 +295,21 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                 self.send(401, {"error": "open this through Tailscale: no identity was given"})
             return person
 
+        def live(self, status, act):
+            """Answer with what happens in a Task's Sandbox."""
+            try:
+                return self.send(status, act())
+            except PermissionError as error:
+                return self.send(403, {"error": str(error)})
+            except KeyError:
+                return self.send(404, {"error": "no such Task"})
+            except LookupError as error:
+                return self.send(404, {"error": str(error)})
+            except ValueError as error:
+                return self.send(409, {"error": str(error)})
+            except Exception:  # details stay out of the reply
+                return self.send(500, {"error": "that could not be done"})
+
         def do_GET(self):
             person = self.who()
             if not person:
@@ -194,6 +318,8 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
             parts = url.path.strip("/").split("/")
             if self.path.startswith(("/editor/", "/browser/")) and len(parts) >= 2:
                 return self.editor(person, parts, url)
+            if len(parts) == 3 and parts[0] == "terminal" and parts[2] == "ws":
+                return self.terminal(person, parts[1])
             if url.path == "/" or parts[0] == "tasks":  # the page routes by itself, from the hash
                 return self.send(200, (_STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
             if parts[0] != "api":
@@ -212,8 +338,14 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                 except KeyError:
                     return self.send(404, {"error": "no such Task"})
                 if len(parts) == 3:
-                    return self.send(200, {**task, "editor": task["creator"] == person and service.has_editor(parts[2]),
+                    return self.send(200, {**task, "mine": task["creator"] == person, "editor": task["creator"] == person and service.has_editor(parts[2]),
                                            "watch": task["creator"] == person and service.has_viewer(parts[2])})
+                if parts[3] in ("files", "file", "edits", "address"):
+                    where = urllib.parse.parse_qs(url.query).get("path", [""])[0]
+                    return self.live(200, lambda: service.list_files(parts[2], person, where) if parts[3] == "files"
+                                     else service.read_file(parts[2], person, where) if parts[3] == "file"
+                                     else service.hand_edits(parts[2], person) if parts[3] == "edits"
+                                     else {"url": service.browser_address(parts[2], person)})
                 if parts[3] == "changes":
                     return self.send(200, {"patch": service.changes(parts[2]),
                                            "repos": service.changes_by_repo(parts[2])})
@@ -315,10 +447,21 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                     except ValueError as error:
                         return self.send(400, {"error": str(error)})
                 if parts[:2] == ["api", "tasks"] and len(parts) == 4 and parts[3] in ("follow-up", "resume", "stop", "message",
-                                                                              "switch-provider", "approve", "mode", "review", "browser"):
+                                                                              "switch-provider", "approve", "mode", "review", "browser",
+                                                                              "file", "sandbox", "push-edits", "reload"):
                     task = service.task(parts[2])
                     if task["creator"] != person:
                         return self.send(403, {"error": "only the person who created a Task can control it"})
+                    if parts[3] == "file":
+                        path, content, version = (_words(body.get(k)) for k in ("path", "content", "version"))
+                        return self.live(200, lambda: service.save_file(parts[2], person, path, content, version))
+                    if parts[3] == "sandbox":
+                        return self.live(200, lambda: {"notes": service.start_sandbox(parts[2], person)})
+                    if parts[3] == "push-edits":
+                        version = _words(body.get("version"))
+                        return self.live(200, lambda: service.push_hand_edits(parts[2], person, version) or {})
+                    if parts[3] == "reload":
+                        return self.live(200, lambda: service.browser_reload(parts[2], person) or {})
                     if parts[3] == "stop":
                         service.stop(parts[2])
                     elif parts[3] == "message":
@@ -349,4 +492,4 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                 return self.send(500, {"error": "that could not be done"})
             self.send(404, {"error": "not found"})
 
-    return ThreadingHTTPServer((host, port), Handler)
+    return _Server((host, port), Handler)

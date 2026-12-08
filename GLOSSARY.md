@@ -40,6 +40,14 @@ _Avoid_: Customer, user account
 Where a person follows and steers a running **Task** and works in its **Sandbox**.
 _Avoid_: IDE, dashboard
 
+**Pane**:
+One part of the **Live view** that a person can open, close and arrange: files, editor, terminal, browser or changes.
+_Avoid_: Panel, window, tab
+
+**Hand edit**:
+A change a person makes to a **Task**'s code themselves, in its **Sandbox**.
+_Avoid_: Manual change, user edit
+
 **Check test**:
 A temporary test the **Agent loop** writes to prove a **Task** is done, removed before the pull request.
 _Avoid_: Custom test, scratch test

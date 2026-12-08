@@ -27,12 +27,12 @@ export default function Composer({ ask, heading, placeholder }: { ask?: boolean;
     try { const { id } = await call<{ id: string }>("POST", "/api/tasks", { repo, request, provider, review: ask ? false : review, ask: !!ask, attach }); location.hash = `/tasks/${id}`; }
     catch (e) { setError((e as Error).message); setBusy(false); }
   };
-  const pill = "h-8 rounded-full bg-raised px-3 text-[13px] text-dim outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-ink";
+  const pill = "h-8 rounded-md bg-raised px-3 text-[13px] text-dim outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-ink";
 
   return (
     <form onSubmit={(e) => { e.preventDefault(); send(); }} className="w-full">
       <h1 className="mb-6 text-center text-2xl font-semibold">{heading}</h1>
-      <div className="rounded-2xl bg-surface p-3 ring-1 ring-line focus-within:ring-dim">
+      <div className="rounded-xl bg-surface p-3 ring-1 ring-line focus-within:ring-dim">
         <textarea aria-label="Request" value={request} onChange={(e) => setRequest(e.target.value)} placeholder={placeholder} rows={3} required
           onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit(); }}
           className="block w-full resize-none bg-transparent px-2 py-1.5 text-[15px] text-ink outline-none placeholder:text-faint" />
@@ -50,8 +50,8 @@ export default function Composer({ ask, heading, placeholder }: { ask?: boolean;
           {attach.map((a) => (
             <span key={a} className="inline-flex h-8 items-center gap-1 rounded-full bg-line pl-3 pr-1 text-[13px] text-ink">{a}
               <button type="button" aria-label={`Detach ${a}`} onClick={() => setAttach(attach.filter((x) => x !== a))} className="grid size-6 place-items-center rounded-full text-dim hover:text-ink"><X size={12} /></button></span>))}
-          <button aria-label={ask ? "Ask" : "Start session"} disabled={busy || !provider || !repo.trim() || !request.trim()}
-            className="ml-auto grid size-8 place-items-center rounded-full bg-ink text-ground hover:bg-white disabled:opacity-30"><ArrowUp size={16} /></button>
+          <button aria-label={ask ? "Ask" : "Start Task"} disabled={busy || !provider || !repo.trim() || !request.trim()}
+            className="ml-auto grid size-8 place-items-center rounded-full bg-accent text-side hover:brightness-110 disabled:opacity-30"><ArrowUp size={16} /></button>
         </div>
       </div>
       <div className="mt-3 min-h-5 text-center">
