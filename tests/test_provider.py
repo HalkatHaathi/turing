@@ -64,6 +64,64 @@ class ProviderTest(unittest.TestCase):
         task_id = service.submit(str(self.repo), "Greet the world")
         return service, task_id, service.task(task_id)
 
+    def test_the_tokens_each_format_reports_are_recorded(self):
+        openai = reply("ok")[1] | {"usage": {"prompt_tokens": 70, "completion_tokens": 5}}
+        anthropic = {"stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}], "usage": {
+            "input_tokens": 3, "cache_creation_input_tokens": 7, "cache_read_input_tokens": 60, "output_tokens": 5}}
+        for make, answer in ((OpenAIProvider, openai), (AnthropicProvider, anthropic)):
+            self.responses = [(200, answer)]
+            got = make(KEY, "m", self.url).complete([{"role": "user", "text": "hi"}], [])
+            cached = {"cached": 60} if make is AnthropicProvider else {}
+            self.assertEqual(got["usage"], {"input": 70, "output": 5, **cached}, make)
+        self.responses = [(200, openai | {"usage": {"prompt_tokens": 70, "completion_tokens": 5,
+                                                   "prompt_tokens_details": {"cached_tokens": 64}}})]
+        got = OpenAIProvider(KEY, "m", self.url).complete([{"role": "user", "text": "hi"}], [])
+        self.assertEqual(got["usage"], {"input": 70, "output": 5, "cached": 64})
+        self.responses = [reply("ok")]  # a server that reports nothing, or nonsense, is not an error
+        self.assertNotIn("usage", OpenAIProvider(KEY, "m", self.url).complete([{"role": "user", "text": "hi"}], []))
+        self.responses = [(200, reply("ok")[1] | {"usage": {"prompt_tokens": "many"}})]
+        self.assertNotIn("usage", OpenAIProvider(KEY, "m", self.url).complete([{"role": "user", "text": "hi"}], []))
+
+    def test_the_anthropic_format_marks_what_to_cache_and_keeps_its_start_unchanged(self):
+        def answer(*calls, text=""):
+            return 200, {"stop_reason": "tool_use" if calls else "end_turn", "content": [
+                {"type": "text", "text": text or "ok"},
+                *({"type": "tool_use", "id": f"c{i}{name}", "name": name, "input": given}
+                  for i, (name, given) in enumerate(calls))],
+                "usage": {"input_tokens": 5, "cache_read_input_tokens": 100, "output_tokens": 2}}
+
+        self.responses = [answer(("declare_tests", {"command": ""})),
+                          answer(("run_command", {"command": "echo one"}), ("run_command", {"command": "echo two"})),
+                          answer(text="Looked.")]
+        service = TaskService(self.tmp / "events.db", AnthropicProvider(KEY, "claude-sonnet-5-5", self.url),
+                              LocalSandbox, self.github)
+        task_id = service.submit(str(self.repo), "Look around")
+        self.assertEqual(service.task(task_id)["tokens"]["cached"], 300)
+        bodies = [body for _, _, body in self.requests]
+        self.assertEqual(len(bodies), 3)
+
+        def marks(value):
+            if isinstance(value, dict):
+                return ("cache_control" in value) + sum(map(marks, value.values()))
+            return sum(map(marks, value)) if isinstance(value, list) else 0
+
+        def blocks(body):
+            return [(turn["role"], {k: v for k, v in block.items() if k != "cache_control"})
+                    for turn in body["messages"] for block in turn["content"]]
+
+        for body in bodies:  # one mark after the tools and instructions, one at the end of the history
+            self.assertEqual(marks(body), 2, body)
+            self.assertEqual(body["system"][-1]["cache_control"], {"type": "ephemeral"})
+            self.assertEqual(body["messages"][-1]["content"][-1]["cache_control"], {"type": "ephemeral"})
+        for earlier, later in zip(bodies, bodies[1:]):  # what was sent before is sent again, byte for byte
+            self.assertEqual((earlier["tools"], earlier["system"]), (later["tools"], later["system"]))
+            self.assertEqual(blocks(later)[:len(blocks(earlier))], blocks(earlier))
+
+    def test_a_known_model_has_its_context_window_and_others_the_default(self):
+        for model, window in (("claude-sonnet-5-5", 1_000_000), ("claude-haiku-4-5", 200_000),
+                              ("anthropic/claude-opus-5-5", 1_000_000), ("llama3", 128_000)):
+            self.assertEqual(OpenAIProvider(KEY, model, self.url).window, window, model)
+
     def test_a_task_runs_against_an_openai_compatible_server(self):
         _, _, task = self.run_task(
             reply(declare_tests='{"command": ""}'),

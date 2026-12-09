@@ -83,6 +83,22 @@ _Avoid_: Dangerous command
 A plain account of what changed in a file and what the change does.
 _Avoid_: Diff description
 
+**Context item**:
+A piece of reference material a person gives the agent (typed text or an uploaded file), belonging either to a repository or to one **Task**. It stays as uploaded until replaced.
+_Avoid_: Attachment, document, memory
+
+**Context folder**:
+**Context items** uploaded together as a copy of a folder on a person's computer. Uploading it again replaces the whole copy.
+_Avoid_: Synced folder, mount
+
+**Finding**:
+Something the agent learned, offered with its evidence. Later **Tasks** see it only after a person approves it.
+_Avoid_: Memory, note, learning
+
+**Connector**:
+A repository's link to an outside MCP server, giving the agent further tools and information in that repository's **Tasks**. The whole team shares it until it is removed.
+_Avoid_: Integration, plugin
+
 **Provider**:
 The model service a person chooses to power the **Agent loop**, with their API key and, if needed, its base URL.
 _Avoid_: Model, vendor

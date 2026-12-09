@@ -399,7 +399,8 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                     try:
                         service.providers.add(
                             person, *(_words(body.get(k)) for k in ("name", "format", "model", "key")),
-                            base_url=_words(body.get("base_url", "")))
+                            base_url=_words(body.get("base_url", "")),
+                            window=body.get("window"), compact_at=body.get("compact_at"))
                     except ValueError as error:
                         return self.send(400, {"error": str(error)})
                     return self.send(201, service.providers.names(person))

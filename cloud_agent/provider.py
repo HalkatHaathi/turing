@@ -8,7 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .loop import NeedsPerson
+from .loop import COMPACT_AT, WINDOW, NeedsPerson
 
 TIMEOUT = 300
 # quick retries for passing faults; longer ones are for the Task service to resume
@@ -16,6 +16,15 @@ RETRIES = 4
 # answers that stopped for these reasons are incomplete, however finished they read
 INCOMPLETE = ("length", "content_filter", "error")
 LOCAL = ("localhost", "127.0.0.1", "::1")
+# context windows in tokens of models we know; others get loop.WINDOW until a person says otherwise
+WINDOWS = {**dict.fromkeys((
+    "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8",
+    "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6",
+    "claude-haiku-5-5"), 1_000_000), "claude-haiku-4-5": 200_000}
+
+
+def window_of(model):
+    return WINDOWS.get(model.rsplit("/", 1)[-1], WINDOW)  # routers put the maker before a slash
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -35,6 +44,7 @@ class OpenAIProvider:
         if not all("!" <= char <= "~" for char in api_key):
             raise ValueError("the API key contains spaces or unprintable characters")
         self.api_key, self.model, self.sleep = api_key, model, sleep
+        self.window, self.compact_at = window_of(model), COMPACT_AT
         self.url = base_url.rstrip("/") + "/chat/completions"
         # a proxy would receive the key in the clear on its way to a local server
         self.opener = urllib.request.build_opener(
@@ -62,7 +72,9 @@ class OpenAIProvider:
                 raise RuntimeError(f"the Provider's answer is incomplete: {choice['finish_reason']}")
             message = choice["message"]
             return {"text": _text(message.get("content")),
-                    "tool_calls": [_from_openai(c, i) for i, c in enumerate(message.get("tool_calls") or [])]}
+                    "tool_calls": [_from_openai(c, i) for i, c in enumerate(message.get("tool_calls") or [])],
+                    **_usage(answer, ("prompt_tokens",), "completion_tokens",
+                             lambda usage: (usage.get("prompt_tokens_details") or {}).get("cached_tokens"))}
         except (AttributeError, IndexError, KeyError, TypeError):
             shown = self._redact(json.dumps(answer))[:500]
             raise RuntimeError(f"the Provider's answer could not be read: {shown}") from None
@@ -157,6 +169,11 @@ class AnthropicProvider(OpenAIProvider):
                     if block["type"] == "tool_result" else content.append(block)
             else:
                 turns.append({"role": "user", "content": [block]})
+        # Cache marks: one closes the tools and instructions, which stay the same for the whole Task; one ends
+        # the history, so that the next request reads all of it from the cache instead of paying for it again
+        if turns:
+            turns[-1]["content"][-1]["cache_control"] = {"type": "ephemeral"}
+        system = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}] if system else system
         body = {"model": self.model, "max_tokens": 8192, "system": system, "messages": turns}
         if tools:
             body["tools"] = [{"name": t["name"], "description": t["description"],
@@ -168,10 +185,25 @@ class AnthropicProvider(OpenAIProvider):
             blocks = answer["content"]
             return {"text": "".join(b["text"] for b in blocks if b["type"] == "text"),
                     "tool_calls": [{"id": b["id"], "name": b["name"], "input": b["input"]}
-                                   for b in blocks if b["type"] == "tool_use"]}
+                                   for b in blocks if b["type"] == "tool_use"],
+                    # cached tokens are reported apart, yet fill the context all the same
+                    **_usage(answer, ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"),
+                             "output_tokens", lambda usage: usage.get("cache_read_input_tokens"))}
         except (AttributeError, KeyError, TypeError):
             shown = self._redact(json.dumps(answer))[:500]
             raise RuntimeError(f"the Provider's answer could not be read: {shown}") from None
+
+
+def _usage(answer, inputs, output, cached):
+    """{"usage": ...} as the server counted it, or nothing: a missing or odd count is not worth failing over."""
+    try:
+        usage = answer["usage"]
+        counted = {"input": sum(int(usage.get(name) or 0) for name in inputs), "output": int(usage.get(output) or 0)}
+        if read := int(cached(usage) or 0):  # part of the input, not on top of it
+            counted["cached"] = read
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return {}
+    return {"usage": counted} if counted["input"] > 0 else {}
 
 
 def _wait(retry_after, attempt):

@@ -1,6 +1,7 @@
 """Each person's Providers: encrypted keys, and switching one on a paused Task."""
 import json
 import os
+import sqlite3
 import stat
 import unittest
 
@@ -37,6 +38,28 @@ class ProvidersTest(unittest.TestCase):
         self.assertIsInstance(store.build("alice", "other"), OpenAIProvider)
         with self.assertRaises(KeyError):
             store.build("bob", "claude")
+
+    def test_the_context_window_and_starting_point_are_kept(self):
+        store = self.store()
+        store.add("alice", "known", "anthropic", "claude-sonnet-5-5", SECRET)
+        store.add("alice", "small", "openai", "llama", SECRET, window=32_000, compact_at=30)
+        shown = {p["name"]: (p["window"], p["compact_at"]) for p in store.names("alice")}
+        self.assertEqual(shown, {"known": (1_000_000, 50), "small": (32_000, 30)})
+        built = store.build("alice", "small")
+        self.assertEqual((built.window, built.compact_at), (32_000, 0.3))
+        for bad in ({"window": 100}, {"window": "big"}, {"compact_at": 90}, {"compact_at": 5}):
+            with self.assertRaises(ValueError, msg=bad):
+                store.add("alice", "x", "openai", "llama", SECRET, **bad)
+
+    def test_providers_saved_before_the_window_existed_still_work(self):
+        db = sqlite3.connect(f"{self.tmp / 'events.db'}.providers")
+        db.execute("CREATE TABLE providers (owner TEXT, name TEXT, format TEXT, model TEXT, "
+                   "base_url TEXT, key BLOB, PRIMARY KEY (owner, name))")
+        db.execute("INSERT INTO providers VALUES ('alice', 'old', 'openai', 'llama', '', x'00')")
+        db.commit()
+        db.close()
+        [shown] = self.store().names("alice")
+        self.assertEqual((shown["window"], shown["compact_at"]), (128_000, 50))
 
     def test_a_copy_of_the_database_without_the_master_key_is_useless(self):
         self.store().add("alice", "claude", "anthropic", "claude-x", SECRET)

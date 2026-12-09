@@ -57,11 +57,13 @@ class BrowserTest(unittest.TestCase):
         self.assertNotIn("image", shot)
         self.assertIn("Page text: hello from the page", shot["output"])
 
-    def test_only_the_latest_screenshots_travel_with_the_history(self):
-        service, task_id = self.start([base.NO_TESTS, *[browse("screenshot")] * 5, base.say("done")])
+    def test_old_screenshots_are_dropped_in_batches(self):
+        service, task_id = self.start([base.NO_TESTS, *[browse("screenshot")] * 25, base.say("done")])
         self.until(service, task_id, "no_changes")
-        pictures = [m for m in self.provider.seen[-1] if m["role"] == "tool" and m.get("image")]
-        self.assertEqual(len(pictures), 3)
+        counts = [sum(bool(m.get("image")) for m in seen) for seen in self.provider.seen]
+        self.assertLessEqual(max(counts), 20)
+        self.assertGreaterEqual(counts[6], 5)  # not dropped one at a time, which would lose the cache every step
+        self.assertLess(sum(e["type"] == "pruned" for e in service.events(task_id)), 4)  # 25 pictures, a few prunings
 
     def test_the_creator_takes_over_and_hands_back(self):
         service, task_id = self.start([base.NO_TESTS, browse("open", url="http://a.test/"), browse("click", x="1", y="1"),

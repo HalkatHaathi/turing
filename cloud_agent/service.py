@@ -53,8 +53,9 @@ class TaskService(LiveView):
     """The one public way to submit Tasks and see what happened to them."""
 
     def __init__(self, db_path, provider, new_sandbox, github, clock=time.monotonic, max_running=MAX_RUNNING,
-                 providers=None, risky=None, keep=False):
-        self.log = EventLog(db_path)
+                 providers=None, risky=None, keep=False, output_limits=None):
+        self.log = EventLog(db_path, **(output_limits or {}))
+        self.log.prune_outputs()
         self.automations = Automations(db_path)
         self.provider = provider  # for Tasks that name none
         self.providers = providers  # each person's own
@@ -277,7 +278,12 @@ class TaskService(LiveView):
                 box["manager"].__exit__(None, None, None)
 
     def _sweeper(self):
+        turns = 0
         while not self._closing.wait(30):
+            turns += 1
+            if turns % 120 == 0:  # hourly: on a quiet Host nothing else removes what has expired
+                with suppress(Exception):
+                    self.log.prune_outputs()
             with suppress(Exception):
                 self.sweep()
             with suppress(Exception):
@@ -432,7 +438,7 @@ class TaskService(LiveView):
                                                   if task["pull_request"] else [])
         return {**task, "pull_requests": pull_requests, "attach": submitted.get("attach", []), "created": created, "updated": updated, "kind": submitted.get("kind", "task"),
                 "id": task_id, "repo": submitted["repo"], "request": submitted["request"],
-                "creator": submitted.get("creator"), "pending_approval": pending, "mode": "review" if loop.reviewing(events) else "auto", "browser": loop.has_browser(events), "provider": (switched or [submitted.get("provider")])[-1]}
+                "creator": submitted.get("creator"), "pending_approval": pending, "mode": "review" if loop.reviewing(events) else "auto", "tokens": loop.token_use(events), "browser": loop.has_browser(events), "provider": (switched or [submitted.get("provider")])[-1]}
 
     def changes(self, task_id):
         """The patch most recently saved for the Task's primary repository, or an empty one."""

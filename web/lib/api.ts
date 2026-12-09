@@ -3,13 +3,14 @@ export type Task = {
   mode?: "review" | "auto"; editor?: boolean; watch?: boolean; mine?: boolean; browser?: "agent" | "person" | null; pull_request?: string; draft_available?: boolean; provider?: string;
   pending_approval?: { id: string; command: string; reason: string } | null;
   created: number; updated: number; kind: "task" | "ask"; added: number; removed: number;
+  tokens: { input: number; output: number; cached: number; context: number; window: number | null; compactions: number };
   attach: string[]; pull_requests: { repo: string; url: string; added: number; removed: number }[];
 };
 export type Automation = { id: string; name: string; repo: string; request: string; every_minutes: number; provider?: string; review: boolean; attach: string[] };
 export type Ev = { type: string; text?: string; output?: string; reason?: string; command?: string; status?: string;
   name?: string; path?: string; decision?: string; files?: Edit[]; tool_calls?: { id: string; name: string; input: Record<string, unknown> }[]; [k: string]: unknown };
 export type Edit = { path: string; status: string; added: number; removed: number; by: string; decision?: string };
-export type Provider = { name: string; format: string; model: string };
+export type Provider = { name: string; format: string; model: string; window: number; compact_at: number };
 
 export async function call<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
   const response = await fetch(path, {
@@ -24,6 +25,8 @@ export const title = (t: Task) => t.request.trim().split("\n")[0].slice(0, 90);
 export const numberOf = (url?: string | null) => url?.match(/\/pull\/(\d+)/)?.[1];
 export const prNumber = (t: Task) => numberOf(t.pull_request);
 export const shortName = (repo: string) => repo.split("/").pop() ?? repo;
+
+export const compact = (n: number) => new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n);
 
 export function ago(seconds: number) {
   if (!seconds) return "";

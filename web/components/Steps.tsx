@@ -3,7 +3,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { ChevronRight, FileDiff, FilePen, FileText, FlaskConical, Globe, LoaderCircle, SquareTerminal, Wrench } from "lucide-react";
-import { Edit, Ev } from "@/lib/api";
+import { compact, Edit, Ev } from "@/lib/api";
 import { Button } from "./bits";
 
 export type Step = { key: number; kind: "you" | "agent" | "run" | "note" | "edits"; files?: Edit[]; text?: string; tool?: string; title?: string; body?: string; output?: string };
@@ -46,6 +46,8 @@ export function steps(events: Ev[]): Step[] {
     else if (e.type === "comments") note(`${(e.items as unknown[]).length} comments on the pull request passed to the agent${e.skipped ? `, ${e.skipped} not (bots, or people without write access to a public repository)` : ""}`);
     else if (e.type === "base_moved") note("The repository changed meanwhile: starting again from its latest code");
     else if (e.type === "renewed") note(`The earlier pull request was ${e.state === "merged" ? "merged" : "closed"}: working from the latest code on a new branch`);
+    else if (e.type === "summary") note(e.before ? `Context compacted: about ${compact(e.before as number)} to ${compact(e.after as number)} tokens` : "Context compacted");
+    else if (e.type === "pruned" && e.enough) note(`Context compacted without a summary: about ${compact(e.before as number)} to ${compact(e.after as number)} tokens`);
     else if (e.type === "interrupted") note(e.reason ?? "Interrupted");
     else if (e.type === "feedback") note(e.text ?? "");
     else if (e.type === "finished" && e.reason) note(e.reason);

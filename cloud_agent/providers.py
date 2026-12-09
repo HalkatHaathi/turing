@@ -14,7 +14,7 @@ from contextlib import closing
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from .provider import AnthropicProvider, OpenAIProvider
+from .provider import AnthropicProvider, OpenAIProvider, window_of
 
 FORMATS = ("openai", "anthropic")
 DEFAULT_URLS = {"openai": "https://openrouter.ai/api/v1", "anthropic": "https://api.anthropic.com"}
@@ -69,35 +69,53 @@ class ProviderStore:
             raise RuntimeError("the master key is not a valid key") from None
         self._execute("CREATE TABLE IF NOT EXISTS providers (owner TEXT, name TEXT, format TEXT, model TEXT, "
                       "base_url TEXT, key BLOB, PRIMARY KEY (owner, name))")
+        have = [row[1] for row in self._execute("PRAGMA table_info(providers)")]
+        for column in ("window", "compact_at"):  # empty means the default, as for Providers saved before these
+            if column not in have:
+                self._execute(f'ALTER TABLE providers ADD COLUMN "{column}" INTEGER')
 
-    def add(self, owner, name, format, model, key, base_url=""):
+    def add(self, owner, name, format, model, key, base_url="", window=None, compact_at=None):
+        """window is the model's context in tokens; compact_at the percentage of it at which compaction starts."""
+        for value, low, high, wanted in ((window, 8_000, 10_000_000, "the context window is from 8000 tokens"),
+                                         (compact_at, 10, 50, "compaction starts between 10 and 50 percent")):
+            if value is not None and not (type(value) is int and low <= value <= high):
+                raise ValueError(wanted)
         if not _NAME.fullmatch(name) or format not in FORMATS or not model.strip() or not key.strip():
             raise ValueError("give a name, a format (openai or anthropic), a model and a key")
+        if base_url.strip() and not re.fullmatch(r"https?://[^\s\"'<>]+", base_url.strip()):
+            raise ValueError("the base URL must be a plain web address (no quotes or spaces)")
         if base_url.strip() and _reaches_this_machine(base_url):
             raise ValueError("the base URL must be a server on the internet, not this machine or a private network")
         self.make(format, model.strip(), key, base_url.strip())  # refuses what could not be used
-        self._execute("INSERT OR REPLACE INTO providers VALUES (?, ?, ?, ?, ?, ?)",
-                      (owner, name, format, model.strip(), base_url.strip(), self._fernet.encrypt(key.strip().encode())))
+        self._execute("INSERT OR REPLACE INTO providers VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                      (owner, name, format, model.strip(), base_url.strip(), self._fernet.encrypt(key.strip().encode()),
+                       window, compact_at))
 
     def names(self, owner):
-        rows = self._execute("SELECT name, format, model, base_url FROM providers WHERE owner = ? ORDER BY name",
-                             (owner,))
-        return [{"name": n, "format": f, "model": m, "base_url": u} for n, f, m, u in rows]
+        rows = self._execute('SELECT name, format, model, base_url, "window", compact_at FROM providers '
+                             "WHERE owner = ? ORDER BY name", (owner,))
+        return [{"name": n, "format": f, "model": m, "base_url": u, "window": w or window_of(m),
+                 "compact_at": c or 50} for n, f, m, u, w, c in rows]
 
     def remove(self, owner, name):
         self._execute("DELETE FROM providers WHERE owner = ? AND name = ?", (owner, name))
 
     def build(self, owner, name):
-        rows = self._execute("SELECT format, model, base_url, key FROM providers WHERE owner = ? AND name = ?",
-                             (owner, name))
+        rows = self._execute('SELECT format, model, base_url, key, "window", compact_at FROM providers '
+                             "WHERE owner = ? AND name = ?", (owner, name))
         if not rows:
             raise KeyError(name)
-        format, model, base_url, token = rows[0]
+        format, model, base_url, token, window, compact_at = rows[0]
         try:
             key = self._fernet.decrypt(token).decode()
         except InvalidToken:
             raise RuntimeError("the stored keys cannot be decrypted with this master key") from None
-        return self.make(format, model, key, base_url)
+        provider = self.make(format, model, key, base_url)
+        if window:
+            provider.window = window
+        if compact_at:
+            provider.compact_at = compact_at / 100
+        return provider
 
     def _execute(self, sql, args=()):
         with closing(sqlite3.connect(self.path)) as db, db:

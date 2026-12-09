@@ -36,6 +36,12 @@ def main():
     parser.add_argument("--web", type=int, metavar="PORT",
                         help="serve the web app on this machine only; put it on your tailnet with "
                              "`tailscale serve` (which supplies who is asking)")
+    parser.add_argument("--output-days", type=int, default=30, metavar="N",
+                        help="remove a Task's saved long outputs N days after its last activity (default 30)")
+    parser.add_argument("--output-task-mb", type=int, default=50, metavar="MB",
+                        help="most disk one Task's saved outputs may take (default 50)")
+    parser.add_argument("--output-host-mb", type=int, default=1000, metavar="MB",
+                        help="most disk all saved outputs may take (default 1000)")
     parser.add_argument("--db", default="events.db", help="Event log file")
     parser.add_argument("--env-file", default=".env", help="where the Provider settings are")
     args = parser.parse_args()
@@ -60,6 +66,10 @@ def main():
             except ValueError as error:
                 parser.error(str(error))
 
+    limits = {"output_days": args.output_days, "output_task_bytes": args.output_task_mb * 1_000_000,
+              "output_host_bytes": args.output_host_mb * 1_000_000}
+    if min(limits.values()) < 1:
+        parser.error("the limits on saved outputs must be at least 1")
     if bool(args.repo) != bool(args.request):
         parser.error("give both a repository and a request, or neither")
     new_sandbox = DockerSandbox if args.sandbox == "docker" else LocalSandbox
@@ -70,7 +80,7 @@ def main():
         service = TaskService(args.db, provider, new_sandbox, github, max_running=args.tasks_at_once,
                               providers=ProviderStore(args.db) if args.web else None,
                               risky=RiskyList(args.db) if args.web else None,
-                              keep=bool(args.web))  # the editor needs a Sandbox that outlives its Task
+                              keep=bool(args.web), output_limits=limits)  # the editor needs a kept Sandbox
         if args.web:
             from . import web
             threading.Thread(target=service.wait, daemon=True).start()  # Tasks the last Host left unfinished

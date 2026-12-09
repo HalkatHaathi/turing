@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import type { DockviewApi } from "dockview-react";
 import { ArrowUp, Eye, FileCode, FileDiff, FolderTree, GitPullRequest, Globe, MessageSquare, ShieldAlert, Square, SquareTerminal, Upload } from "lucide-react";
-import { call, Ev, line, LIVE, numberOf, Provider, shortName, Task, title } from "@/lib/api";
+import { call, compact, Ev, line, LIVE, numberOf, Provider, shortName, Task, title } from "@/lib/api";
 import { parse } from "@/lib/diff";
 import { Button, Problem, ToneDot, toneText } from "./bits";
 import { Edits, Reply, Run, steps } from "./Steps";
@@ -184,7 +184,8 @@ export default function TaskView({ id }: { id: string }) {
         <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-4 py-2">
           <div className="min-w-40 flex-1">
             <h1 className="truncate text-sm font-semibold">{title(task)}</h1>
-            <p className={`flex items-center gap-1.5 truncate text-xs ${toneText[l.tone]}`}><ToneDot tone={l.tone} />{l.text}<span className="text-faint">· {task.repo}</span></p>
+            <p className={`flex items-center gap-1.5 truncate text-xs ${toneText[l.tone]}`}><ToneDot tone={l.tone} />{l.text}<span className="text-faint">· {task.repo}</span>
+              {task.tokens.input > 0 && <span className="text-faint" title={`Tokens sent and received so far. Context now: ${task.tokens.context.toLocaleString()} of ${task.tokens.window?.toLocaleString()}`}>· {compact(task.tokens.input)} in{task.tokens.cached > 0 && ` (${compact(task.tokens.cached)} cached)`}, {compact(task.tokens.output)} out · context {compact(task.tokens.context)}/{compact(task.tokens.window ?? 0)}</span>}</p>
           </div>
           {task.pull_requests.map((p) => <a key={p.url} href={p.url} target="_blank" rel="noreferrer" className={link}><GitPullRequest size={13} className="text-ok" aria-hidden />{task.pull_requests.length > 1 ? `${shortName(p.repo)} ` : ""}{numberOf(p.url) ? `#${numberOf(p.url)}` : "Pull request"}</a>)}
           {task.status === "pull_request_opened" && task.editor && (

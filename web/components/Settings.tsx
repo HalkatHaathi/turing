@@ -1,12 +1,12 @@
 "use client";
 import { useEffect, useState } from "react";
 import { Trash2 } from "lucide-react";
-import { call, Provider } from "@/lib/api";
+import { call, compact, Provider } from "@/lib/api";
 import { Button, Problem, field } from "./bits";
 
 export default function Settings() {
   const [mine, setMine] = useState<Provider[] | null>(null);
-  const [form, setForm] = useState({ name: "", format: "anthropic", model: "", key: "", base_url: "" });
+  const [form, setForm] = useState({ name: "", format: "anthropic", model: "", key: "", base_url: "", window: "", compact_at: "" });
   const [patterns, setPatterns] = useState<string | null>(null);
   const [error, setError] = useState(""), [saved, setSaved] = useState("");
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm({ ...form, [k]: e.target.value });
@@ -16,7 +16,9 @@ export default function Settings() {
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault(); setError("");
-    try { await call("POST", "/api/providers", form); setForm({ ...form, key: "" }); await load(); } catch (x) { setError((x as Error).message); }
+    // left empty, the server picks: the window from the model's name, compaction at half of it
+    const number = (v: string) => v.trim() ? Number(v) : undefined;
+    try { await call("POST", "/api/providers", { ...form, window: number(form.window), compact_at: number(form.compact_at) }); setForm({ ...form, key: "" }); await load(); } catch (x) { setError((x as Error).message); }
   };
   const remove = async (name: string) => { await call("POST", `/api/providers/${encodeURIComponent(name)}/remove`, {}); await load(); };
   const saveRisky = async () => {
@@ -36,7 +38,7 @@ export default function Settings() {
             ? <li className="px-4 py-3 text-faint">No providers yet. Add one below.</li>
             : mine.map((p) => (
               <li key={p.name} className="flex items-center justify-between gap-3 px-4 py-3">
-                <span><span className="font-medium">{p.name}</span> <span className="text-dim">{p.format} · {p.model}</span></span>
+                <span><span className="font-medium">{p.name}</span> <span className="text-dim">{p.format} · {p.model} · {compact(p.window)} context, compacts at {p.compact_at}%</span></span>
                 <button aria-label={`Remove ${p.name}`} onClick={() => remove(p.name)} className="rounded-lg p-2 text-dim hover:text-bad"><Trash2 size={16} /></button>
               </li>))}
         </ul>
@@ -48,6 +50,8 @@ export default function Settings() {
           <input className={field} placeholder="Model" aria-label="Model" value={form.model} onChange={set("model")} required />
           <input className={field} type="password" placeholder="API key" aria-label="API key" autoComplete="off" value={form.key} onChange={set("key")} required />
           <input className={`${field} sm:col-span-2`} placeholder="Base URL (optional)" aria-label="Base URL" value={form.base_url} onChange={set("base_url")} />
+          <input className={field} type="number" min={8000} max={10000000} placeholder="Context window in tokens (optional)" aria-label="Context window in tokens" value={form.window} onChange={set("window")} />
+          <input className={field} type="number" min={10} max={50} placeholder="Compact at % (default 50)" aria-label="Compact at percent of the window" value={form.compact_at} onChange={set("compact_at")} />
           <div className="sm:col-span-2"><Button primary>Save provider</Button></div>
           <div className="sm:col-span-2"><Problem text={error} /></div>
         </form>

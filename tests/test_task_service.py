@@ -149,7 +149,7 @@ class TaskServiceTest(unittest.TestCase):
             call("read_file", path="big.txt"),
             say("done"),
         )
-        self.assertTrue(self.outputs(service, task_id)[1].endswith("[cut: 5000 more characters not shown]"))
+        self.assertIn("[cut: 5000 more characters not shown.", self.outputs(service, task_id)[1])
 
     def test_a_background_process_does_not_stall_a_command(self):
         started = time.monotonic()
