@@ -126,7 +126,7 @@ class ContextItemsTest(unittest.TestCase):
         for window, cap in ((8_000, 8_000 * 0.05 * 4), (1_000_000, 8_000 * 4)):
             self.setUp()
             self.start(base.say("done"), window=window)
-            self.add(text[:context.MAX_TEXT])
+            self.add(text[:100_000])
             [found] = self.contexts(self.submit())
             used = sum(len(p["text"]) for p in found["passages"])
             self.assertTrue(0 < used <= cap, (window, used))

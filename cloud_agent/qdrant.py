@@ -50,9 +50,16 @@ class Qdrant:
             {"id": p["id"], "vector": {"dense": p["dense"], "sparse": p["sparse"]}, "payload": p["payload"]}
             for p in points]})
 
-    def forget(self, item):
-        self._call("POST", f"/collections/{self.collection}/points/delete?wait=true",
-                   {"filter": {"must": [{"key": "item", "match": {"value": item}}]}})
+    def forget(self, item, below=None):
+        """Drop the item's points: all of them, or those of versions below `below`."""
+        must = [{"key": "item", "match": {"value": item}}]
+        if below is not None:
+            must.append({"key": "version", "range": {"lt": below}})
+        self._call("POST", f"/collections/{self.collection}/points/delete?wait=true", {"filter": {"must": must}})
+
+    def reset(self):
+        self._call("DELETE", f"/collections/{self.collection}")
+        self._made = False
 
     def search(self, dense, sparse, repos, limit):
         self._ready(len(dense))

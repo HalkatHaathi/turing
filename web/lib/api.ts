@@ -10,7 +10,7 @@ export type Automation = { id: string; name: string; repo: string; request: stri
 export type Ev = { type: string; text?: string; output?: string; reason?: string; command?: string; status?: string;
   name?: string; path?: string; decision?: string; files?: Edit[]; tool_calls?: { id: string; name: string; input: Record<string, unknown> }[]; [k: string]: unknown };
 export type Edit = { path: string; status: string; added: number; removed: number; by: string; decision?: string };
-export type ContextItem = { id: number; title: string; added_by: string; added_at: number; state: "waiting" | "indexing" | "ready" | "failed"; reason?: string; chars: number };
+export type ContextItem = { id: number; title: string; added_by: string; added_at: number; state: "waiting" | "indexing" | "ready" | "failed"; reason?: string; chars: number; can_change?: boolean; folder?: string | null; path?: string | null };
 export type Provider = { name: string; format: string; model: string; window: number; compact_at: number };
 
 export async function call<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
@@ -58,3 +58,5 @@ export function line(t: Task): { text: string; tone: Tone } {
 export const LIVE = ["queued", "running"];
 export const label = (s: string) => ({ pull_request_opened: "Pull request opened", queued: "Queued", running: "Running",
   paused: "Paused", stopped: "Stopped", failed: "Failed" } as Record<string, string>)[s] ?? s.replace(/_/g, " ");
+
+export type ContextUse = { parts: { key: string; label: string; tokens: number }[]; context: number; window: number; compact_at: number; compactions: number };

@@ -11,6 +11,7 @@ from dbos import DBOS, SetWorkflowID
 
 from . import changes, loop, repos
 from .automations import Automations
+from .context import TaskView, task_scope
 from .events import EventLog
 from .git import git, patch_since, paths
 from .live import LiveView
@@ -77,7 +78,7 @@ class TaskService(LiveView):
             threading.Thread(target=self._sweeper, daemon=True).start()
         self._activate()
 
-    def submit(self, repo, request, wait=True, creator=None, provider=None, review=False, ask=False, attach=()):
+    def submit(self, repo, request, wait=True, creator=None, provider=None, review=False, ask=False, attach=(), items=()):
         """Queue a Task and return its id once it has ended, or at once with wait=False.
 
         Failures are recorded, not raised."""
@@ -89,6 +90,12 @@ class TaskService(LiveView):
         if missing:
             raise ValueError(f"the GitHub App is not installed on: {', '.join(missing)}")
         task_id = uuid.uuid4().hex[:12]
+        if items and self.context is None:
+            raise ValueError("this Host does not keep Context items")
+        for item in items:  # refused whole, before the Task exists, if any is not acceptable
+            self.context.check(item.get("name"), item.get("title", ""), item.get("text"))
+        for item in items:
+            self.context.add(repo, item.get("title", ""), item["text"], creator, name=item.get("name"), task=task_id)
         self.log.append(task_id, "submitted", repo=repo, request=request, creator=creator, provider=provider,
                         **({"kind": "ask"} if ask else {}), **({"attach": attach} if attach else {}))
         if review:
@@ -532,7 +539,7 @@ class TaskService(LiveView):
         try:
             final_reply = loop.run(task_id, self.log, self._provider_for(task_id), sandbox, testing,
                                    resumed=bool(earlier), check_time=check_time,
-                                   risky=self._risky_for(task_id), context=self.context)
+                                   risky=self._risky_for(task_id), context=self._context_of(task_id))
             if self._stopped(task_id):  # pressed during the tests
                 raise loop.Stopped()
         except loop.Stopped:
@@ -633,7 +640,7 @@ class TaskService(LiveView):
             try:
                 final_reply = loop.run(task_id, self.log, self._provider_for(task_id), sandbox, testing,
                                        resumed=resumed, check_time=check_time, risky=self._risky_for(task_id),
-                                       context=self.context)
+                                       context=self._context_of(task_id))
                 resumed = False
                 if self._stopped(task_id):
                     raise loop.Stopped()
@@ -851,11 +858,76 @@ class TaskService(LiveView):
         if not before or before[-1]["text"] != text:
             self.log.append(task_id, "repo_notes", names=names, text=text)
 
+    def replace_context(self, item, title, text, by, name=None):
+        """Replace a Context item (its uploader or the Host owner may); working Tasks are told what they were given is old."""
+        row = self.context.replace(item, title, text, by, name)
+        if row:
+            self._tell_outdated(row, "replaced")
+        return row
+
+    def delete_context(self, item, by):
+        self._tell_outdated(self.context.delete(item, by), "deleted")
+
+    def replace_folder(self, repo, folder, files, by):
+        """Make a Context folder hold these files; Tasks working on the repository are told it changed."""
+        result = self.context.add_folder(repo, folder, files, by)
+        if result["replaced"] or result["removed"]:
+            self._tell_outdated({"id": None, "repo": repo, "scope": repo, "title": folder, "folder": True}, "replaced")
+        return result
+
+    def delete_folder(self, repo, folder, by):
+        rows = self.context.delete_folder(repo, folder, by)
+        if rows:
+            self._tell_outdated({"id": None, "repo": repo, "scope": repo, "title": folder, "folder": True}, "deleted")
+        return rows
+
+    def _tell_outdated(self, row, change):
+        """shortcut: every Task is looked at; keep a list of the working ones if there are many Tasks."""
+        for task_id in self.log.tasks():
+            events = self.events(task_id)
+            sees = row["scope"] == task_scope(task_id) if row["scope"].startswith("task:") \
+                else row["repo"] in [repo for repo, _ in repos.of(events[0])]
+            if sees and self.task(task_id)["status"] in (*_ACTIVE, "paused"):
+                self.log.append(task_id, "context_outdated", item=row["id"], title=row["title"], change=change,
+                                **({"folder": True} if row.get("folder") else {}))
+
+    def _context_of(self, task_id):
+        return TaskView(self.context, task_id) if self.context else None
+
+    def context_use(self, task_id):
+        events = self.events(task_id)
+        try:
+            provider = self._provider_for(task_id)
+        except loop.NeedsPerson:
+            provider = None
+        return {"parts": loop.context_parts(events), **loop.token_use(events),
+                "window": getattr(provider, "window", loop.WINDOW), "compact_at": getattr(provider, "compact_at", loop.COMPACT_AT)}
+
+    def add_task_context(self, task_id, title, text, by, name=None):
+        """An item only this Task can see; its creator may add one at any time."""
+        task = self.task(task_id)
+        if task["creator"] != by:
+            raise PermissionError("only the person who created a Task can add to its Context")
+        return self.context.add(self.events(task_id)[0]["repo"], title, text, by, name=name, task=task_id)
+
+    def delete_task(self, task_id, by):
+        """Remove a Task that is not working: its events, saved outputs and its own Context items."""
+        task = self.task(task_id)
+        if task["creator"] != by:
+            raise PermissionError("only the person who created a Task can delete it")
+        if task["status"] in (*_ACTIVE, "paused"):
+            raise ValueError("stop the Task first")
+        if self.context:
+            self.context.remove_task(task_id)
+        self.log.delete(task_id)
+
     def _find_context(self, task_id, events):
         """What the Context items say about the request, searched once for each request: a resumed Task reads the same."""
         names = [repo for repo, _ in repos.of(events[0])]
         if self.context is None or any(e["type"] == "context" for e in loop.since_followup(events)):
             return
+        self.context.wait_scope(task_scope(task_id), 60)  # items given with the request are searched too
+        names.append(task_scope(task_id))
         ready, total = self.context.count(names)
         if not total:
             return
@@ -874,6 +946,7 @@ class TaskService(LiveView):
         except Exception as error:  # the Task goes on without; the stream says why
             unavailable = f"{type(error).__name__}: {error}"[:300]
         self.log.append(task_id, "context", passages=shown, items=ready, unready=total - ready,
+                        folders=[{"name": n, "items": c or 0} for n, c in self.context.folders(names)],
                         **({"unavailable": unavailable} if unavailable else {}))
 
     def _set_up(self, task_id, sandbox, log=None):

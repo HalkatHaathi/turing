@@ -259,8 +259,13 @@ class MemoryIndex:
     def upsert(self, points):
         self.points.update({p["id"]: p for p in points})
 
-    def forget(self, item):
-        self.points = {i: p for i, p in self.points.items() if p["payload"]["item"] != item}
+    def forget(self, item, below=None):
+        """Drop the item's points: all of them, or those of versions below `below`."""
+        self.points = {i: p for i, p in self.points.items() if p["payload"]["item"] != item
+                       or (below is not None and p["payload"]["version"] >= below)}
+
+    def reset(self):
+        self.points = {}
 
     def search(self, dense, sparse, repos, limit):
         self.searches += 1

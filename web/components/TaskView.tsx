@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import type { DockviewApi } from "dockview-react";
-import { ArrowUp, Eye, FileCode, FileDiff, FolderTree, GitPullRequest, Globe, MessageSquare, ShieldAlert, Square, SquareTerminal, Upload } from "lucide-react";
+import { ArrowUp, Eye, FileCode, FileDiff, BookOpen, FolderTree, GitPullRequest, Globe, MessageSquare, ShieldAlert, Square, SquareTerminal, Upload } from "lucide-react";
 import { call, compact, Ev, line, LIVE, numberOf, Provider, shortName, Task, title } from "@/lib/api";
 import { parse } from "@/lib/diff";
 import { Button, Problem, ToneDot, toneText } from "./bits";
@@ -10,7 +10,7 @@ import { Edits, Reply, Run, steps } from "./Steps";
 import { LiveContext, OpenFile, PaneId, PANES } from "./panes/context";
 
 const Panes = dynamic(() => import("./Panes"), { ssr: false });
-const ICONS = { files: FolderTree, editor: FileCode, terminal: SquareTerminal, browser: Globe, changes: FileDiff };
+const ICONS = { files: FolderTree, editor: FileCode, terminal: SquareTerminal, browser: Globe, changes: FileDiff, context: BookOpen };
 type HandEdits = { repos: { repo: string; patch: string }[]; version: string };
 
 export default function TaskView({ id }: { id: string }) {
@@ -164,6 +164,10 @@ export default function TaskView({ id }: { id: string }) {
               {live && <button type="button" aria-label="Stop" title="Stop" onClick={() => act("stop")} className="grid size-8 shrink-0 place-items-center rounded-lg bg-raised hover:bg-line"><Square size={13} /></button>}
               <button aria-label="Send" className="grid size-8 shrink-0 place-items-center rounded-lg bg-accent text-side hover:brightness-110 disabled:opacity-30" disabled={!text.trim()}><ArrowUp size={16} /></button>
             </form>)}
+          {live && task.mine && (
+            <label className="w-fit cursor-pointer text-xs text-dim hover:text-ink" title="Only this Task will see it. Files named .env or holding private keys are refused; secrets inside ordinary files are not detected.">
+              <input type="file" aria-label="Add a file for this Task" className="sr-only" onChange={async (e) => {
+                const file = e.target.files?.[0]; e.target.value = ""; if (file) await act("context", { text: await file.text(), name: file.name }); }} />Add a file for this Task</label>)}
         </div>
       </footer>
     </section>
@@ -185,7 +189,7 @@ export default function TaskView({ id }: { id: string }) {
           <div className="min-w-40 flex-1">
             <h1 className="truncate text-sm font-semibold">{title(task)}</h1>
             <p className={`flex items-center gap-1.5 truncate text-xs ${toneText[l.tone]}`}><ToneDot tone={l.tone} />{l.text}<span className="text-faint">· {task.repo}</span>
-              {task.tokens.input > 0 && <span className="text-faint" title={`Tokens sent and received so far. Context now: ${task.tokens.context.toLocaleString()} of ${task.tokens.window?.toLocaleString()}`}>· {compact(task.tokens.input)} in{task.tokens.cached > 0 && ` (${compact(task.tokens.cached)} cached)`}, {compact(task.tokens.output)} out · context {compact(task.tokens.context)}/{compact(task.tokens.window ?? 0)}</span>}</p>
+              {task.tokens.input > 0 && <button onClick={() => show("context")} className="text-faint hover:text-ink" title={`Tokens sent and received so far. Context now: ${task.tokens.context.toLocaleString()} of ${task.tokens.window?.toLocaleString()}`}>· {compact(task.tokens.input)} in{task.tokens.cached > 0 && ` (${compact(task.tokens.cached)} cached)`}, {compact(task.tokens.output)} out · context {compact(task.tokens.context)}/{compact(task.tokens.window ?? 0)}</button>}</p>
           </div>
           {task.pull_requests.map((p) => <a key={p.url} href={p.url} target="_blank" rel="noreferrer" className={link}><GitPullRequest size={13} className="text-ok" aria-hidden />{task.pull_requests.length > 1 ? `${shortName(p.repo)} ` : ""}{numberOf(p.url) ? `#${numberOf(p.url)}` : "Pull request"}</a>)}
           {task.status === "pull_request_opened" && task.editor && (

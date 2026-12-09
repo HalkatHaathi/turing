@@ -67,6 +67,22 @@ class QdrantTest(unittest.TestCase):
         index.forget(found[0]["item"])
         self.assertEqual(store.search("E-4471", ["me/app"], 5), [])
 
+    def test_a_replaced_item_leaves_only_its_new_passages_and_the_index_can_be_rebuilt(self):
+        store, index = self.store(HashEmbedder())
+        item = store.add("me/app", "Notes", "The old rule: rotate the password every Monday.", "a")
+        store.wait()
+        store.replace(item, "", "The new rule: rotate the password every Friday.", "a")
+        store.wait()
+        versions = index._call("POST", f"/collections/{index.collection}/points/scroll",
+                               {"limit": 10, "with_payload": True})["points"]
+        self.assertEqual({p["payload"]["version"] for p in versions}, {2})  # the old vectors were removed in Qdrant
+        self.assertIn("Friday", store.search("rotate password", ["me/app"], 3)[0]["text"])
+        index.reset()
+        self.assertEqual(index.search([0.0] * 128, {"indices": [1], "values": [1.0]}, ["me/app"], 3), [])
+        store.rebuild()
+        store.wait()
+        self.assertIn("Friday", store.search("rotate password", ["me/app"], 3)[0]["text"])
+
     def test_a_wrong_key_is_refused(self):
         with self.assertRaisesRegex(RuntimeError, "refused .401"):
             qdrant.Qdrant(self.url, "wrong")._call("GET", "/collections")

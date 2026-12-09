@@ -23,6 +23,7 @@ from pathlib import Path
 
 from . import repos
 from .automations import EVERY
+from .context import LOCK_FILES, SKIP_DIRS, TEXT_NAMES, TEXT_TYPES, task_scope
 
 IDENTITY = "Tailscale-User-Login"
 _STATIC = Path(__file__).parent / "static"
@@ -332,9 +333,17 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                 return self.send(200, service.providers.names(person) if service.providers else [])
             if parts == ["api", "automations"]:
                 return self.send(200, service.automations.list(person))
+            if parts == ["api", "context", "usage"] and service.context:
+                repo = urllib.parse.parse_qs(url.query).get("repo", [""])[0]
+                if not repo_ok(repo) or repo.startswith("task:"):
+                    return self.send(200, {})
+                return self.send(200, {"caps": service.context.caps(), "usage": service.context.usage(repo),
+                                       "rules": {"skip_dirs": sorted(SKIP_DIRS), "types": sorted(TEXT_TYPES),
+                                                 "names": sorted(TEXT_NAMES | LOCK_FILES)},
+                                       "owner": person is not None and person == service.context.owner})
             if parts == ["api", "context"] and service.context:
                 repo = urllib.parse.parse_qs(url.query).get("repo", [""])[0]
-                return self.send(200, service.context.items(repo) if repo_ok(repo) else [])
+                return self.send(200, service.context.items(repo, person) if repo_ok(repo) and not repo.startswith("task:") else [])
             if parts[:2] == ["api", "tasks"] and len(parts) == 2:
                 return self.send(200, service.tasks())
             if parts[:2] == ["api", "tasks"] and len(parts) in (3, 4):
@@ -345,6 +354,11 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                 if len(parts) == 3:
                     return self.send(200, {**task, "mine": task["creator"] == person, "editor": task["creator"] == person and service.has_editor(parts[2]),
                                            "watch": task["creator"] == person and service.has_viewer(parts[2])})
+                if parts[3] == "usage":
+                    return self.send(200, service.context_use(parts[2]))
+                if parts[3] == "context" and service.context:
+                    return self.send(200, service.context.items(task_scope(parts[2]), person)
+                                     if task["creator"] == person else [])
                 if parts[3] in ("files", "file", "edits", "address"):
                     where = urllib.parse.parse_qs(url.query).get("path", [""])[0]
                     return self.live(200, lambda: service.list_files(parts[2], person, where) if parts[3] == "files"
@@ -382,7 +396,11 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
             try:
                 body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0),
                                                  # a file the editor may save, at four bytes a character
-                                                 2_500_000 if parts[-1:] == ["file"] else 1_000_000)))
+                                                 # a folder may be 50 MB, which is sent as JSON text
+                                                 60_000_000 if parts[:3] == ["api", "context", "folder"] else
+                                                 12_000_000 if parts[:2] == ["api", "context"] or parts == ["api", "tasks"]
+                                                 or parts[-1:] == ["context"]  # a 10 MB file, as JSON
+                                                 else 2_500_000 if parts[-1:] == ["file"] else 1_000_000)))
             except ValueError:
                 body = None
             if not isinstance(body, dict):
@@ -411,15 +429,58 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                         and service.providers:
                     service.providers.remove(person, urllib.parse.unquote(parts[2]))
                     return self.send(200, service.providers.names(person))
-                if parts == ["api", "context"] and service.context:
-                    repo = _words(body.get("repo"))
-                    if not repo_ok(repo):
-                        return self.send(400, {"error": "give a GitHub repository as owner/name"})
+                if parts == ["api", "context", "caps"] and service.context:
                     try:
-                        service.context.add(repo, _words(body.get("title")), body.get("text"), person)
+                        return self.send(200, service.context.set_caps(body.get("caps"), person))
+                    except PermissionError as error:
+                        return self.send(403, {"error": str(error)})
                     except ValueError as error:
                         return self.send(400, {"error": str(error)})
-                    return self.send(201, service.context.items(repo))
+                if parts[:3] == ["api", "context", "folder"] and len(parts) in (3, 4) and service.context:
+                    repo, folder = _words(body.get("repo")), _words(body.get("folder"))
+                    if not repo_ok(repo) or repo.startswith("task:"):
+                        return self.send(400, {"error": "give a GitHub repository as owner/name"})
+                    try:
+                        if len(parts) == 4:
+                            if parts[3] != "remove":
+                                return self.send(404, {"error": "no such route"})
+                            if not service.delete_folder(repo, folder, person):
+                                return self.send(404, {"error": "no such folder"})
+                            return self.send(200, {})
+                        done = service.replace_folder(repo, folder, body.get("files"), person)
+                    except PermissionError as error:
+                        return self.send(403, {"error": str(error)})
+                    except ValueError as error:
+                        return self.send(400, {"error": str(error)})
+                    return self.send(200, {"added": done["added"], "replaced": done["replaced"],
+                                           "unchanged": done["unchanged"], "removed": done["removed"],
+                                           "skipped": [{"path": p, "reason": r} for p, r in done["skipped"]]})
+                if parts == ["api", "context"] and service.context:
+                    repo = _words(body.get("repo"))
+                    if not repo_ok(repo) or repo.startswith("task:"):
+                        return self.send(400, {"error": "give a GitHub repository as owner/name"})
+                    try:
+                        service.context.add(repo, _words(body.get("title", "")), body.get("text"), person,
+                                            name=body.get("name") if isinstance(body.get("name"), str) else None)
+                    except ValueError as error:
+                        return self.send(400, {"error": str(error)})
+                    return self.send(201, service.context.items(repo, person))
+                if parts[:2] == ["api", "context"] and len(parts) == 4 and parts[2].isdigit() and service.context \
+                        and parts[3] in ("replace", "remove"):
+                    item = int(parts[2])
+                    try:
+                        if parts[3] == "replace":
+                            service.replace_context(item, _words(body.get("title", "")), body.get("text"), person,
+                                                    name=body.get("name") if isinstance(body.get("name"), str) else None)
+                        else:
+                            service.delete_context(item, person)
+                    except PermissionError as error:
+                        return self.send(403, {"error": str(error)})
+                    except KeyError:
+                        return self.send(404, {"error": "no such item"})
+                    except ValueError as error:
+                        return self.send(400, {"error": str(error)})
+                    return self.send(200, {})
                 if parts == ["api", "automations"]:
                     name, repo, request = (body.get(k) for k in ("name", "repo", "request"))
                     minutes = EVERY.get(body.get("every"))
@@ -456,13 +517,30 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                     attach = _attached(repo.strip(), body.get("attach"), repo_ok)
                     if attach is None:
                         return self.send(400, {"error": "attach repositories of the same owner, as names"})
+                    items = body.get("items", [])
+                    if not (isinstance(items, list) and len(items) <= 20 and all(
+                            isinstance(i, dict) and isinstance(i.get("text"), str) for i in items)):
+                        return self.send(400, {"error": "items are a short list of texts"})
                     try:
-                        return self.send(201, {"id": service.submit(repo.strip(), request, wait=False,
+                        return self.send(201, {"id": service.submit(repo.strip(), request, wait=False, items=[
+                            {"title": _words(i.get("title", "")), "text": i["text"],
+                             "name": i["name"] if isinstance(i.get("name"), str) else None} for i in items],
                                                                     creator=person, provider=named,
                                                                     review=body.get("review") is True,
                                                                     ask=body.get("ask") is True, attach=attach)})
                     except ValueError as error:
                         return self.send(400, {"error": str(error)})
+                if parts[:2] == ["api", "tasks"] and len(parts) == 4 and parts[3] == "context" and service.context:
+                    try:
+                        service.add_task_context(parts[2], _words(body.get("title", "")), body.get("text"), person,
+                                                 name=body.get("name") if isinstance(body.get("name"), str) else None)
+                    except PermissionError as error:
+                        return self.send(403, {"error": str(error)})
+                    except KeyError:
+                        return self.send(404, {"error": "no such Task"})
+                    except ValueError as error:
+                        return self.send(400, {"error": str(error)})
+                    return self.send(201, service.context.items(task_scope(parts[2]), person))
                 if parts[:2] == ["api", "tasks"] and len(parts) == 4 and parts[3] in ("follow-up", "resume", "stop", "message",
                                                                               "switch-provider", "approve", "mode", "review", "browser",
                                                                               "file", "sandbox", "push-edits", "reload"):

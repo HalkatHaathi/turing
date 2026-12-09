@@ -10,6 +10,9 @@ export default function Composer({ ask, heading, placeholder }: { ask?: boolean;
   const [repo, setRepo] = useState(""), [request, setRequest] = useState(""), [provider, setProvider] = useState("");
   const [review, setReview] = useState(false), [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const [attach, setAttach] = useState<string[]>([]), [extra, setExtra] = useState("");
+  const [items, setItems] = useState<{ name: string; text: string }[]>([]);
+  // files are read here and sent as text: the server only gets the name as a label
+  const pickFiles = async (files: FileList | null) => { if (files) setItems([...items, ...await Promise.all(Array.from(files).map(async (f) => ({ name: f.name, text: await f.text() })))]); };
   const owner = repo.split("/")[0];
   const addExtra = () => {
     const name = extra.trim().replace(/^.*\//, "");
@@ -24,7 +27,7 @@ export default function Composer({ ask, heading, placeholder }: { ask?: boolean;
 
   const send = async () => {
     setBusy(true); setError(""); localStorage.setItem("repo", repo);
-    try { const { id } = await call<{ id: string }>("POST", "/api/tasks", { repo, request, provider, review: ask ? false : review, ask: !!ask, attach }); location.hash = `/tasks/${id}`; }
+    try { const { id } = await call<{ id: string }>("POST", "/api/tasks", { repo, request, provider, review: ask ? false : review, ask: !!ask, attach, items }); location.hash = `/tasks/${id}`; }
     catch (e) { setError((e as Error).message); setBusy(false); }
   };
   const pill = "h-8 rounded-md bg-raised px-3 text-[13px] text-dim outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-ink";
@@ -50,6 +53,11 @@ export default function Composer({ ask, heading, placeholder }: { ask?: boolean;
           {attach.map((a) => (
             <span key={a} className="inline-flex h-8 items-center gap-1 rounded-full bg-line pl-3 pr-1 text-[13px] text-ink">{a}
               <button type="button" aria-label={`Detach ${a}`} onClick={() => setAttach(attach.filter((x) => x !== a))} className="grid size-6 place-items-center rounded-full text-dim hover:text-ink"><X size={12} /></button></span>))}
+          <label className={`${pill} inline-flex cursor-pointer items-center`} title="Files only this Task will see. Files named .env or holding private keys are refused; secrets inside ordinary files are not detected.">
+            <input type="file" multiple aria-label="Add files for this Task" className="sr-only" onChange={(e) => { pickFiles(e.target.files); e.target.value = ""; }} />Add files</label>
+          {items.map((i, n) => (
+            <span key={n} className="inline-flex h-8 items-center gap-1 rounded-full bg-line pl-3 pr-1 text-[13px] text-ink">{i.name}
+              <button type="button" aria-label={`Remove ${i.name}`} onClick={() => setItems(items.filter((_, k) => k !== n))} className="grid size-6 place-items-center rounded-full text-dim hover:text-ink"><X size={12} /></button></span>))}
           <button aria-label={ask ? "Ask" : "Start Task"} disabled={busy || !provider || !repo.trim() || !request.trim()}
             className="ml-auto grid size-8 place-items-center rounded-full bg-accent text-side hover:brightness-110 disabled:opacity-30"><ArrowUp size={16} /></button>
         </div>

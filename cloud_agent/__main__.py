@@ -47,6 +47,10 @@ def main():
                         help="most disk all saved outputs may take (default 1000)")
     parser.add_argument("--qdrant-url", default="http://127.0.0.1:6333", help="where Qdrant, the vector database for "
                         "Context items, answers (default: on this computer)")
+    parser.add_argument("--host-owner", metavar="PERSON", help="who may replace or delete anybody's Context items "
+                        "(the name Tailscale gives them, such as their email)")
+    parser.add_argument("--rebuild-context", action="store_true",
+                        help="empty Qdrant and index every Context item again (after changing the embedding model)")
     parser.add_argument("--start-qdrant", action="store_true",
                         help="run Qdrant in Docker (this pulls its image once), reachable from this computer only")
     parser.add_argument("--db", default="events.db", help="Event log file")
@@ -90,7 +94,9 @@ def main():
         key = open(key_file).read().strip()
         if args.start_qdrant:
             qdrant.start(key)
-        context = Context(args.db, LocalEmbedder(), qdrant.Qdrant(args.qdrant_url, key))
+        context = Context(args.db, LocalEmbedder(), qdrant.Qdrant(args.qdrant_url, key), owner=args.host_owner)
+        if args.rebuild_context:
+            context.rebuild()
     try:
         if args.repo:
             github.of(args.repo)

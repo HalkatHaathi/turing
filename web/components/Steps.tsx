@@ -52,6 +52,7 @@ export function steps(events: Ev[]): Step[] {
     else if (e.type === "pruned" && e.enough) note(`Context compacted without a summary: about ${compact(e.before as number)} to ${compact(e.after as number)} tokens`);
     else if (e.type === "context") note(e.unavailable ? `Context items could not be searched, so the Task goes on without them: ${e.unavailable}`
       : `${(e.passages as unknown[]).length} passages from ${e.items} Context items passed to the agent${e.unready ? `, ${e.unready} more not ready (still indexing, or failed)` : ""}`);
+    else if (e.type === "context_outdated") note(`Context item “${e.title}” was ${e.change}: the agent was told what it had been given from it is outdated`);
     else if (e.type === "interrupted") note(e.reason ?? "Interrupted");
     else if (e.type === "feedback") note(e.text ?? "");
     else if (e.type === "finished" && e.reason) note(e.reason);

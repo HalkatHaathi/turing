@@ -55,6 +55,10 @@ class EventLog:
             self._execute("DELETE FROM outputs WHERE ref IN (SELECT ref FROM (SELECT ref, SUM(length(data)) "
                           f"OVER ({group} ORDER BY ref DESC) AS total FROM outputs) WHERE total > ?)", (limit,))
 
+    def delete(self, task_id):
+        self._execute("DELETE FROM events WHERE task_id = ?", (task_id,))
+        self._execute("DELETE FROM outputs WHERE task_id = ?", (task_id,))
+
     def span(self, task_id):
         """(when the Task's first event, and its latest, were recorded); zeros for a log from before times."""
         first, last = self._execute("SELECT MIN(at), MAX(at) FROM events WHERE task_id = ?", (task_id,))[0]
