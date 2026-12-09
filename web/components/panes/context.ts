@@ -17,5 +17,5 @@ export type Live = {
 };
 export const LiveContext = createContext<Live | null>(null);
 export const useLive = () => useContext(LiveContext)!;
-export const PANES = { files: "Files", editor: "Editor", terminal: "Terminal", browser: "Browser", changes: "Changes" } as const;
+export const PANES = { files: "Files", editor: "Editor", terminal: "Terminal", browser: "Browser", changes: "Changes", context: "Context" } as const;
 export type PaneId = keyof typeof PANES;

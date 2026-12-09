@@ -16,7 +16,7 @@ export type Provider = { name: string; format: string; model: string; window: nu
 export async function call<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
   const response = await fetch(path, {
     method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined,
-  });
+  }).catch(() => { throw new Error("Cannot reach the Turing server. Check that it is running, then try again."); });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || String(response.status));
   return data as T;
@@ -60,3 +60,13 @@ export const label = (s: string) => ({ pull_request_opened: "Pull request opened
   paused: "Paused", stopped: "Stopped", failed: "Failed" } as Record<string, string>)[s] ?? s.replace(/_/g, " ");
 
 export type ContextUse = { parts: { key: string; label: string; tokens: number }[]; context: number; window: number; compact_at: number; compactions: number };
+
+export type Finding = { id: number; repo: string; claim: string; checked: boolean; state: "offered" | "approved" | "rejected" | "replaced"; task_id: string;
+  offered_by?: string | null; can_decide: boolean; can_delete?: boolean; replaces?: number | null; evidence: { type: string; path?: string; quote?: string; command?: string; expected?: string; reference?: string } };
+
+// A chosen file as it is sent: text as text, and a PDF or DOCX as base64 (the Host reads its text when indexing).
+export async function readFile(f: File): Promise<{ name: string; text?: string; data?: string }> {
+  if (!/\.(pdf|docx)$/i.test(f.name)) return { name: f.name, text: await f.text() };
+  const url = await new Promise<string>((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result as string); r.onerror = () => no(r.error); r.readAsDataURL(f); });
+  return { name: f.name, data: url.slice(url.indexOf(",") + 1) };
+}

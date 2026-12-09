@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { ArrowUp, Eye, X } from "lucide-react";
-import { call, Provider } from "@/lib/api";
+import { call, Provider, readFile } from "@/lib/api";
 import { Problem } from "./bits";
 
 // The big rounded box on the home and Ask pages: a request, the repository, the model, and a send button.
@@ -10,9 +10,9 @@ export default function Composer({ ask, heading, placeholder }: { ask?: boolean;
   const [repo, setRepo] = useState(""), [request, setRequest] = useState(""), [provider, setProvider] = useState("");
   const [review, setReview] = useState(false), [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const [attach, setAttach] = useState<string[]>([]), [extra, setExtra] = useState("");
-  const [items, setItems] = useState<{ name: string; text: string }[]>([]);
+  const [items, setItems] = useState<{ name: string; text?: string; data?: string }[]>([]);
   // files are read here and sent as text: the server only gets the name as a label
-  const pickFiles = async (files: FileList | null) => { if (files) setItems([...items, ...await Promise.all(Array.from(files).map(async (f) => ({ name: f.name, text: await f.text() })))]); };
+  const pickFiles = async (files: FileList | null) => { if (files) setItems([...items, ...await Promise.all(Array.from(files).map(readFile))]); };
   const owner = repo.split("/")[0];
   const addExtra = () => {
     const name = extra.trim().replace(/^.*\//, "");
@@ -30,12 +30,12 @@ export default function Composer({ ask, heading, placeholder }: { ask?: boolean;
     try { const { id } = await call<{ id: string }>("POST", "/api/tasks", { repo, request, provider, review: ask ? false : review, ask: !!ask, attach, items }); location.hash = `/tasks/${id}`; }
     catch (e) { setError((e as Error).message); setBusy(false); }
   };
-  const pill = "h-8 rounded-md bg-raised px-3 text-[13px] text-dim outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-ink";
+  const pill = "h-8 rounded-md bg-raised px-3 text-[13px] text-dim outline-none hover:text-ink";
 
   return (
     <form onSubmit={(e) => { e.preventDefault(); send(); }} className="w-full">
       <h1 className="mb-6 text-center text-2xl font-semibold">{heading}</h1>
-      <div className="rounded-xl bg-surface p-3 ring-1 ring-line focus-within:ring-dim">
+      <div className="rounded-xl bg-surface p-3 ring-1 ring-line">
         <textarea aria-label="Request" value={request} onChange={(e) => setRequest(e.target.value)} placeholder={placeholder} rows={3} required
           onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit(); }}
           className="block w-full resize-none bg-transparent px-2 py-1.5 text-[15px] text-ink outline-none placeholder:text-faint" />
@@ -63,7 +63,7 @@ export default function Composer({ ask, heading, placeholder }: { ask?: boolean;
         </div>
       </div>
       <div className="mt-3 min-h-5 text-center">
-        {providers && providers.length === 0 ? <a href="#/settings" className="text-dim underline underline-offset-4 hover:text-ink">Add a model provider first</a> : <Problem text={error} />}
+        {error ? <Problem text={error} /> : providers && providers.length === 0 ? <a href="#/settings" className="text-dim underline underline-offset-4 hover:text-ink">Add a model provider first</a> : null}
       </div>
     </form>
   );

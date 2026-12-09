@@ -17,7 +17,7 @@ export const Button = ({ primary, className = "", ...rest }: React.ButtonHTMLAtt
     primary ? "bg-accent text-side hover:brightness-110" : "bg-raised text-ink hover:bg-line"} ${className}`} />
 );
 
-export const field = "w-full rounded-lg bg-surface px-3.5 py-2.5 text-ink placeholder:text-faint outline-none ring-1 ring-line focus:ring-dim";
+export const field = "w-full rounded-lg bg-surface px-3.5 py-2.5 text-ink placeholder:text-faint outline-none";
 
 export const Problem = ({ text }: { text: string }) => text ? <p role="alert" className="text-sm text-bad">{text}</p> : null;
 

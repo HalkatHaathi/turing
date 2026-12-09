@@ -7,6 +7,7 @@ import os
 import secrets
 
 from . import qdrant
+from .connectors import Registry
 from .context import Context, LocalEmbedder
 from .docker_sandbox import DockerSandbox
 from .fakes import LocalSandbox, RecordingGitHub, ScriptedProvider
@@ -85,7 +86,7 @@ def main():
         parser.error("give both a repository and a request, or neither")
     new_sandbox = DockerSandbox if args.sandbox == "docker" else LocalSandbox
     github = _GitHubs(args.env_file)
-    context = None
+    context = connectors = None
     if args.web:
         key_file = f"{args.db}.qdrant"  # the key Qdrant answers to; only this account may read it
         if not os.path.exists(key_file):
@@ -97,13 +98,15 @@ def main():
         context = Context(args.db, LocalEmbedder(), qdrant.Qdrant(args.qdrant_url, key), owner=args.host_owner)
         if args.rebuild_context:
             context.rebuild()
+        connectors = Registry(args.db, owner=args.host_owner)
     try:
         if args.repo:
             github.of(args.repo)
         service = TaskService(args.db, provider, new_sandbox, github, max_running=args.tasks_at_once,
                               providers=ProviderStore(args.db) if args.web else None,
                               risky=RiskyList(args.db) if args.web else None,
-                              keep=bool(args.web), output_limits=limits, context=context)  # the editor needs a kept Sandbox
+                              keep=bool(args.web), output_limits=limits, context=context,
+                              connectors=connectors)  # the editor needs a kept Sandbox
         if args.web:
             from . import web
             threading.Thread(target=service.wait, daemon=True).start()  # Tasks the last Host left unfinished

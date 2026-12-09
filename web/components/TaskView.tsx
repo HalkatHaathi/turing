@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import type { DockviewApi } from "dockview-react";
 import { ArrowUp, Eye, FileCode, FileDiff, BookOpen, FolderTree, GitPullRequest, Globe, MessageSquare, ShieldAlert, Square, SquareTerminal, Upload } from "lucide-react";
-import { call, compact, Ev, line, LIVE, numberOf, Provider, shortName, Task, title } from "@/lib/api";
+import { call, compact, Ev, line, LIVE, numberOf, Provider, readFile, shortName, Task, title } from "@/lib/api";
 import { parse } from "@/lib/diff";
 import { Button, Problem, ToneDot, toneText } from "./bits";
 import { Edits, Reply, Run, steps } from "./Steps";
@@ -155,7 +155,7 @@ export default function TaskView({ id }: { id: string }) {
               <Button onClick={async () => { if (await mayDiscard()) await act("resume"); }}>Continue</Button>
             </div>)}
           {(live || (finished && task.pull_requests.length > 0)) && (
-            <form className="flex items-end gap-2 rounded-xl border border-line bg-surface p-2 focus-within:border-faint" onSubmit={async (e) => { e.preventDefault(); if (!text.trim()) return;
+            <form className="flex items-end gap-2 rounded-xl border border-line bg-surface p-2" onSubmit={async (e) => { e.preventDefault(); if (!text.trim()) return;
               if (!live && !(await mayDiscard())) return;
               if (await act(live ? "message" : "follow-up", live ? { text } : { message: text })) setText(""); }}>
               <textarea aria-label={live ? "Message the agent" : "More work on this pull request"} rows={2} className="block w-full resize-none bg-transparent px-2 py-1 outline-none placeholder:text-faint" value={text} onChange={(e) => setText(e.target.value)}
@@ -167,7 +167,7 @@ export default function TaskView({ id }: { id: string }) {
           {live && task.mine && (
             <label className="w-fit cursor-pointer text-xs text-dim hover:text-ink" title="Only this Task will see it. Files named .env or holding private keys are refused; secrets inside ordinary files are not detected.">
               <input type="file" aria-label="Add a file for this Task" className="sr-only" onChange={async (e) => {
-                const file = e.target.files?.[0]; e.target.value = ""; if (file) await act("context", { text: await file.text(), name: file.name }); }} />Add a file for this Task</label>)}
+                const file = e.target.files?.[0]; e.target.value = ""; if (file) await act("context", await readFile(file)); }} />Add a file for this Task</label>)}
         </div>
       </footer>
     </section>

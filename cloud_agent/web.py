@@ -23,7 +23,8 @@ from pathlib import Path
 
 from . import repos
 from .automations import EVERY
-from .context import LOCK_FILES, SKIP_DIRS, TEXT_NAMES, TEXT_TYPES, task_scope
+from .connectors import ConnectorError
+from .context import BINARY, LOCK_FILES, SKIP_DIRS, TEXT_NAMES, TEXT_TYPES, task_scope
 
 IDENTITY = "Tailscale-User-Login"
 _STATIC = Path(__file__).parent / "static"
@@ -54,6 +55,17 @@ def _attached(repo, attach, repo_ok):
 def _public(event):
     # whole patches are far too big to stream, and screenshots show what only the creator may see
     return {(k + "_size" if k in _BIG else k): (len(v) if k in _BIG else v) for k, v in event.items()}
+
+
+def _data(body):
+    """The bytes of an uploaded PDF or DOCX, sent as base64 in `data`; None if there is none."""
+    data = body.get("data")
+    if data is None:
+        return None
+    try:
+        return base64.b64decode(data, validate=True)
+    except (ValueError, TypeError):
+        raise ValueError("send the file as base64") from None
 
 
 def _words(value):
@@ -313,6 +325,35 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
             except Exception:  # details stay out of the reply
                 return self.send(500, {"error": "that could not be done"})
 
+        def connector_route(self, service, parts, body, person, repo_ok):
+            """Add, check or remove a Connector, or let the Host owner allow private addresses."""
+            registry = service.connectors
+            try:
+                if parts == ["api", "connectors", "private"]:
+                    registry.set_allow_private(body.get("allow") is True, person)
+                    return self.send(200, {"allow_private": registry.allow_private()})
+                if parts == ["api", "connectors"]:
+                    repo = _words(body.get("repo"))
+                    if not repo_ok(repo) or repo.startswith("task:"):
+                        return self.send(400, {"error": "give a GitHub repository as owner/name"})
+                    if body.get("acknowledged") is not True:
+                        return self.send(400, {"error": "confirm that your team's Tasks will act with your login"})
+                    service.add_connector(repo, _words(body.get("name")), _words(body.get("url")), _words(body.get("token")), person)
+                    return self.send(201, {"connectors": registry.list(repo, person)})
+                if parts[3] == "remove":
+                    service.remove_connector(int(parts[2]), person)
+                    return self.send(200, {})
+                if parts[3] == "check":
+                    registry.check(int(parts[2]))
+                    return self.send(200, {})
+                return self.send(404, {"error": "no such route"})
+            except PermissionError as error:
+                return self.send(403, {"error": str(error)})
+            except KeyError:
+                return self.send(404, {"error": "no such Connector"})
+            except ConnectorError as error:
+                return self.send(400, {"error": str(error)})
+
         def do_GET(self):
             person = self.who()
             if not person:
@@ -339,8 +380,17 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                     return self.send(200, {})
                 return self.send(200, {"caps": service.context.caps(), "usage": service.context.usage(repo),
                                        "rules": {"skip_dirs": sorted(SKIP_DIRS), "types": sorted(TEXT_TYPES),
-                                                 "names": sorted(TEXT_NAMES | LOCK_FILES)},
+                                                 "names": sorted(TEXT_NAMES | LOCK_FILES), "binary": sorted(BINARY)},
                                        "owner": person is not None and person == service.context.owner})
+            if parts == ["api", "connectors"] and service.connectors:
+                repo = urllib.parse.parse_qs(url.query).get("repo", [""])[0]
+                return self.send(200, {
+                    "connectors": service.connectors.list(repo, person) if repo_ok(repo) and not repo.startswith("task:") else [],
+                    "allow_private": service.connectors.allow_private(),
+                    "owner": person is not None and person == service.connectors.owner})
+            if parts == ["api", "findings"] and service.context:
+                repo = urllib.parse.parse_qs(url.query).get("repo", [""])[0]
+                return self.send(200, service.findings(repo, person) if repo_ok(repo) and not repo.startswith("task:") else [])
             if parts == ["api", "context"] and service.context:
                 repo = urllib.parse.parse_qs(url.query).get("repo", [""])[0]
                 return self.send(200, service.context.items(repo, person) if repo_ok(repo) and not repo.startswith("task:") else [])
@@ -429,6 +479,23 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                         and service.providers:
                     service.providers.remove(person, urllib.parse.unquote(parts[2]))
                     return self.send(200, service.providers.names(person))
+                if parts[:2] == ["api", "connectors"] and service.connectors and (len(parts) == 2 or parts[2] == "private"
+                                                                              or (len(parts) == 4 and parts[2].isdigit())):
+                    return self.connector_route(service, parts, body, person, repo_ok)
+                if parts[:2] == ["api", "findings"] and len(parts) == 4 and parts[2].isdigit() and service.context \
+                        and parts[3] in ("approve", "reject", "delete"):
+                    claim, replaces = body.get("claim"), body.get("replaces")
+                    if not ((claim is None or isinstance(claim, str)) and (replaces is None or isinstance(replaces, int))):
+                        return self.send(400, {"error": "claim is text and replaces a number"})
+                    try:
+                        service.decide_finding(int(parts[2]), person, parts[3], claim, replaces)
+                    except PermissionError as error:
+                        return self.send(403, {"error": str(error)})
+                    except KeyError:
+                        return self.send(404, {"error": "no such finding"})
+                    except ValueError as error:
+                        return self.send(400, {"error": str(error)})
+                    return self.send(200, {})
                 if parts == ["api", "context", "caps"] and service.context:
                     try:
                         return self.send(200, service.context.set_caps(body.get("caps"), person))
@@ -461,7 +528,8 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                         return self.send(400, {"error": "give a GitHub repository as owner/name"})
                     try:
                         service.context.add(repo, _words(body.get("title", "")), body.get("text"), person,
-                                            name=body.get("name") if isinstance(body.get("name"), str) else None)
+                                            name=body.get("name") if isinstance(body.get("name"), str) else None,
+                                            data=_data(body))
                     except ValueError as error:
                         return self.send(400, {"error": str(error)})
                     return self.send(201, service.context.items(repo, person))
@@ -471,7 +539,8 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                     try:
                         if parts[3] == "replace":
                             service.replace_context(item, _words(body.get("title", "")), body.get("text"), person,
-                                                    name=body.get("name") if isinstance(body.get("name"), str) else None)
+                                                    name=body.get("name") if isinstance(body.get("name"), str) else None,
+                                                    data=_data(body))
                         else:
                             service.delete_context(item, person)
                     except PermissionError as error:
@@ -519,11 +588,11 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                         return self.send(400, {"error": "attach repositories of the same owner, as names"})
                     items = body.get("items", [])
                     if not (isinstance(items, list) and len(items) <= 20 and all(
-                            isinstance(i, dict) and isinstance(i.get("text"), str) for i in items)):
+                            isinstance(i, dict) and isinstance(i.get("text", i.get("data")), str) for i in items)):
                         return self.send(400, {"error": "items are a short list of texts"})
                     try:
                         return self.send(201, {"id": service.submit(repo.strip(), request, wait=False, items=[
-                            {"title": _words(i.get("title", "")), "text": i["text"],
+                            {"title": _words(i.get("title", "")), "text": i.get("text"), "data": _data(i),
                              "name": i["name"] if isinstance(i.get("name"), str) else None} for i in items],
                                                                     creator=person, provider=named,
                                                                     review=body.get("review") is True,
@@ -533,7 +602,8 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                 if parts[:2] == ["api", "tasks"] and len(parts) == 4 and parts[3] == "context" and service.context:
                     try:
                         service.add_task_context(parts[2], _words(body.get("title", "")), body.get("text"), person,
-                                                 name=body.get("name") if isinstance(body.get("name"), str) else None)
+                                                 name=body.get("name") if isinstance(body.get("name"), str) else None,
+                                                 data=_data(body))
                     except PermissionError as error:
                         return self.send(403, {"error": str(error)})
                     except KeyError:

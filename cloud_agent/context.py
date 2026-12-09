@@ -1,9 +1,13 @@
 """Context items: text a person gives for a repository, found again by meaning and by exact words."""
+import base64
 import hashlib
+import json
 import os
 import re
 import shutil
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 import zlib
@@ -23,7 +27,7 @@ LOCK_FILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock",
 TEXT_TYPES = {".txt", ".md", ".markdown", ".rst", ".adoc", ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".json",
               ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".html", ".htm", ".css", ".scss", ".xml", ".csv", ".tsv",
               ".sql", ".sh", ".bash", ".zsh", ".go", ".rs", ".java", ".kt", ".c", ".h", ".cc", ".cpp", ".hpp", ".rb",
-              ".php", ".swift", ".cs", ".lua", ".proto", ".graphql", ".tf", ".log", ".vue", ".svelte"}
+              ".php", ".swift", ".cs", ".lua", ".proto", ".graphql", ".tf", ".log", ".vue", ".svelte", ".pdf", ".docx"}
 TEXT_NAMES = {"readme", "makefile", "dockerfile", "license", "changelog", "notice", "authors", "codeowners"}
 # files that hold secrets are not taken, whatever is in them; a secret inside an ordinary file cannot be told
 SECRET_NAMES = re.compile(r"(^|/)(\.env(\..*)?|.*\.(pem|key|p12|pfx|keystore)|id_(rsa|dsa|ecdsa|ed25519)|\.npmrc|\.netrc)$", re.I)
@@ -45,6 +49,40 @@ def skipped(path):
     if not (dot > 0 and name[dot:].lower() in TEXT_TYPES or name.lower() in TEXT_NAMES):
         return f"unsupported type ({name[dot:] if dot > 0 else 'no extension'})"
     return None
+
+
+BINARY = {".pdf": "pdf", ".docx": "docx"}  # kept as they came; their text is read when they are indexed
+EXTRACT_SECONDS = 60
+MAGIC = {"pdf": b"%PDF-", "docx": b"PK\x03\x04"}
+
+
+class Blob:
+    """An original that is not text: a PDF or DOCX."""
+
+    def __init__(self, kind, data):
+        self.kind, self.data = kind, data
+
+
+def blob_of(name, data):
+    """The Blob for an uploaded PDF or DOCX, or ValueError."""
+    kind = BINARY.get(os.path.splitext(name or "")[1].lower())
+    if not kind or not isinstance(data, bytes):
+        raise ValueError("could not be read as a file")
+    if MAGIC[kind] not in data[:1024]:
+        raise ValueError(f"this is not a {kind.upper()} file")
+    return Blob(kind, data)
+
+
+def extract(kind, path):
+    """The text of a PDF or DOCX file, read in a process of its own with a time limit; ValueError says why not."""
+    try:
+        done = subprocess.run([sys.executable, "-I", str(Path(__file__).with_name("extract.py")), kind, str(path)],
+                              capture_output=True, timeout=EXTRACT_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"reading it took more than {EXTRACT_SECONDS} seconds") from None
+    if done.returncode:
+        raise ValueError(done.stderr.decode("utf-8", "replace").strip() or f"could not be read as {kind.upper()}")
+    return done.stdout.decode("utf-8", "replace")
 
 
 BUCKETS = 1 << 20
@@ -137,31 +175,37 @@ class Context:
                           "next_hash = CASE WHEN next_text != '' THEN ? ELSE next_hash END, next_text = NULL "
                           "WHERE id = ?", (_digest(text), _digest(pending or ""), item))
         self._execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+        # what the agent learned, with its evidence; only approved ones reach later Tasks
+        self._execute("CREATE TABLE IF NOT EXISTS findings (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, "
+                      "claim TEXT NOT NULL, evidence TEXT NOT NULL, checked INTEGER NOT NULL, state TEXT NOT NULL, "
+                      "task_id TEXT NOT NULL, offered_by TEXT, offered_at REAL NOT NULL, decided_by TEXT, "
+                      "decided_at REAL, replaces INTEGER, file_rel TEXT, file_hash TEXT)")
         for item, digest in self._execute("SELECT id, hash FROM items WHERE size = 0 AND hash != ''"):
             self._execute("UPDATE items SET size = ? WHERE id = ?", (self._size(item, digest), item))  # from before sizes
         self._execute("UPDATE items SET state = 'waiting' WHERE state = 'indexing'")  # a Host that stopped midway
         if self._execute("SELECT 1 FROM items WHERE state = 'waiting'"):
             self._start()
 
-    def check(self, name, title, text):
+    def check(self, name, title, text, data=None):
         """The title an upload would get, or ValueError saying why it would be refused."""
-        return self._accepted(name, title, text)
+        return self._content(name, title, text, data)[0]
 
-    def add(self, repo, title, text, by, name=None, task=None):
-        """An item for a repository, or for one Task of it (which only that Task can then see)."""
-        title = self._accepted(name, title, text)
+    def add(self, repo, title, text, by, name=None, task=None, data=None):
+        """An item for a repository, or for one Task of it (which only that Task can then see). A PDF or DOCX
+        comes as `data`, its bytes; it is read into text when indexed, and shows as failed if that cannot be done."""
+        title, text = self._content(name, title, text, data)
         with self._admit:  # the caps are checked and used up together
             self._within(task_scope(task) if task else repo, _size_of(text), 1)
             item = self._insert(repo, task_scope(task) if task else repo, title, text, by)
         self._start()
         return item
 
-    def replace(self, item, title, text, by, name=None):
+    def replace(self, item, title, text, by, name=None, data=None):
         """Index new content for an item; the old stays in use until the new is ready. The item's row, or None if
         nothing changed. Raises PermissionError, KeyError or ValueError."""
         row = self._row(item)
         self._may_change(row, by)
-        title = self._accepted(name, title or row["title"], text)
+        title, text = self._content(name, title or row["title"], text, data)
         if row["version"] and row["hash"] == _digest(text) and row["title"] == title:
             return None  # the same, so it is not embedded again
         with self._admit:
@@ -256,12 +300,16 @@ class Context:
             path = str(entry.get("path", "")).replace("\\", "/").strip("/") if isinstance(entry, dict) else ""
             if not path or ".." in path.split("/"):
                 continue
-            reason = skipped(path)
-            if not reason and not isinstance(entry.get("text"), str):
-                reason = "could not be read as text"
+            reason, content = skipped(path), None
             if not reason:
                 try:
-                    self._accepted(path, path, entry["text"])
+                    if os.path.splitext(path)[1].lower() in BINARY:
+                        content = self._content(path, path, None, _decoded(entry.get("data")))[1]
+                    elif isinstance(entry.get("text"), str):
+                        content = entry["text"]
+                        self._accepted(path, path, content)
+                    else:
+                        reason = "could not be read as text"
                 except ValueError as error:
                     reason = str(error)
             if reason:
@@ -269,7 +317,7 @@ class Context:
             elif path in accepted:
                 left_out.append((path, "listed twice"))
             else:
-                accepted[path] = entry["text"]
+                accepted[path] = content
         if not accepted:
             raise ValueError("no file of this folder can be used" + (
                 f": {left_out[0][0]} {left_out[0][1]}" + (f" and {len(left_out) - 1} more" if len(left_out) > 1 else "")
@@ -318,6 +366,72 @@ class Context:
         for row in rows:
             self._drop(row["id"])
         return rows
+
+    FINDING_COLUMNS = ("id", "repo", "claim", "evidence", "checked", "state", "task_id", "offered_by", "offered_at",
+                       "decided_by", "decided_at", "replaces", "file_rel", "file_hash")
+
+    def offer_finding(self, repo, claim, evidence, checked, task_id, by, file_rel=None, file_hash=None):
+        """Record a Finding as offered. `checked` is whether the Host verified the evidence itself; a file-backed
+        one keeps the file's path in the repository and its content hash. Returns its number."""
+        claim = (claim or "").strip()
+        if not claim or len(claim) > 2_000:
+            raise ValueError("state the finding in up to 2,000 characters")
+        self._execute("INSERT INTO findings (repo, claim, evidence, checked, state, task_id, offered_by, offered_at, "
+                      "file_rel, file_hash) VALUES (?, ?, ?, ?, 'offered', ?, ?, ?, ?, ?)",
+                      (repo, claim, json.dumps(evidence), int(bool(checked)), task_id, by, time.time(), file_rel, file_hash))
+        return self._execute("SELECT max(id) FROM findings")[0][0]
+
+    def finding(self, finding):
+        rows = self._execute(f"SELECT {', '.join(self.FINDING_COLUMNS)} FROM findings WHERE id = ?", (finding,))
+        if not rows:
+            raise KeyError(finding)
+        return self._finding_row(rows[0])
+
+    def findings(self, repo, states=None):
+        """The Findings of a repository, newest first; of these states only, if given."""
+        rows = self._execute(f"SELECT {', '.join(self.FINDING_COLUMNS)} FROM findings WHERE repo = ? ORDER BY id DESC", (repo,))
+        return [f for f in map(self._finding_row, rows) if states is None or f["state"] in states]
+
+    def approved(self, repos):
+        """Approved Findings of these repositories, newest first: the only ones a Task other than its own may see."""
+        marks = ",".join("?" * len(repos))
+        rows = self._execute(f"SELECT {', '.join(self.FINDING_COLUMNS)} FROM findings WHERE state = 'approved' "
+                             f"AND repo IN ({marks}) ORDER BY id DESC", tuple(repos))
+        return [self._finding_row(r) for r in rows]
+
+    def decide_finding(self, finding, action, by, claim=None, replaces=None):
+        """Approve (perhaps with an edited claim, perhaps replacing an older approved Finding) or reject an offered one."""
+        row = self.finding(finding)
+        if row["state"] != "offered":
+            raise ValueError(f"this finding was already {row['state']}")
+        if action == "reject":
+            self._execute("UPDATE findings SET state = 'rejected', decided_by = ?, decided_at = ? WHERE id = ?",
+                          (by, time.time(), finding))
+            return
+        if action != "approve":
+            raise ValueError("approve or reject")
+        claim = (claim if claim is not None else row["claim"]).strip()
+        if not claim or len(claim) > 2_000:
+            raise ValueError("state the finding in up to 2,000 characters")
+        if replaces is not None:
+            old = self.finding(replaces)
+            if old["state"] != "approved" or old["repo"] != row["repo"]:
+                raise ValueError("it can only replace an approved finding of the same repository")
+            self._execute("UPDATE findings SET state = 'replaced' WHERE id = ?", (replaces,))
+        self._execute("UPDATE findings SET state = 'approved', claim = ?, decided_by = ?, decided_at = ?, replaces = ? "
+                      "WHERE id = ?", (claim, by, time.time(), replaces, finding))
+
+    def delete_finding(self, finding):
+        """Remove an approved Finding, so that no later Task sees it."""
+        row = self.finding(finding)
+        if row["state"] != "approved":
+            raise ValueError("only an approved finding is deleted; an offered one is rejected instead")
+        self._execute("DELETE FROM findings WHERE id = ?", (finding,))
+
+    def _finding_row(self, row):
+        found = dict(zip(self.FINDING_COLUMNS, row))
+        found["evidence"], found["checked"] = json.loads(found["evidence"]), bool(found["checked"])
+        return found
 
     def wait_scope(self, scope, timeout):
         """Wait until the items of a scope are no longer being indexed, for a while at most."""
@@ -395,6 +509,18 @@ class Context:
         if used["host_bytes"] + more_bytes > caps["host_bytes"]:
             raise ValueError(f"this Host may keep {_mb(caps['host_bytes'])} of Context; it keeps {_mb(used['host_bytes'])}")
 
+    def _content(self, name, title, text, data):
+        """(the title to keep, the content: text, or a Blob), or ValueError saying why the upload is refused."""
+        if data is None and not (os.path.splitext(name or "")[1].lower() in BINARY and not text):
+            return self._accepted(name, title, text), text
+        blob = blob_of(name, data)
+        label = (name or title or "").replace("\\", "/").split("/")[-1].strip()
+        if name and SECRET_NAMES.search(name.replace("\\", "/")):
+            raise ValueError(f"{label} looks like a file of secrets and is not taken")
+        if len(blob.data) > self.caps()["file_bytes"]:
+            raise ValueError(f"a file may be {_mb(self.caps()['file_bytes'])}; this is more")
+        return (title or label)[:200].strip() or "Untitled", blob
+
     def _accepted(self, name, title, text):
         """The title to keep, or ValueError saying why the upload is refused."""
         if not (isinstance(text, str) and text.strip()):
@@ -439,6 +565,7 @@ class Context:
         self._execute("UPDATE items SET state = 'indexing' WHERE id = ?", (item,))
         new = version + 1
         try:
+            self._readable(item, digest)
             pieces = passages(self._text(item, digest))
             points = []
             for first in range(0, len(pieces), BATCH):
@@ -468,16 +595,39 @@ class Context:
         except Exception:  # shortcut: old passages are filtered out of every search, and go when the index is rebuilt
             pass
 
-    def _file(self, item, digest):
-        return self.files / str(int(item)) / f"{digest}.txt"
+    def _file(self, item, digest, kind="txt"):
+        return self.files / str(int(item)) / f"{digest}.{kind or 'txt'}"
 
-    def _put(self, item, text):
-        """Keep a text on the Host: written whole, or not at all."""
-        target = self._file(item, _digest(text))
+    def _put(self, item, content):
+        """Keep a text, or the original PDF or DOCX, on the Host: written whole, or not at all."""
+        blob = isinstance(content, Blob)
+        target = self._file(item, _digest(content), blob and content.kind)
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         part = target.with_suffix(f".{threading.get_ident()}.part")
-        part.write_text(text, encoding="utf-8", errors="surrogatepass")
+        if blob:
+            part.write_bytes(content.data)
+        else:
+            part.write_text(content, encoding="utf-8", errors="surrogatepass")
         os.replace(part, target)
+
+    def _readable(self, item, digest):
+        """Make sure the text of a version is on the Host: a PDF or DOCX is read now, within limits."""
+        target = self._file(item, digest)
+        if target.exists():
+            return
+        for kind in BINARY.values():
+            original = self._file(item, digest, kind)
+            if original.exists():
+                text = extract(kind, original)
+                if len(text) > self.caps()["file_bytes"] or _size_of(text) > self.caps()["file_bytes"]:
+                    raise ValueError("it holds more text than a file may")
+                if PRIVATE_KEY.search(text):
+                    raise ValueError("this holds a private key and is not taken")
+                part = target.with_suffix(f".{threading.get_ident()}.part")
+                part.write_text(text, encoding="utf-8", errors="surrogatepass")
+                os.replace(part, target)
+                return
+        raise ValueError("the file is missing on this Host")
 
     def _text(self, item, digest):
         return self._file(item, digest).read_text(encoding="utf-8", errors="surrogatepass")
@@ -491,9 +641,9 @@ class Context:
     def _tidy(self, item):
         """Remove the files of an item that no version, live or pending, needs any more."""
         rows = self._execute("SELECT hash, next_hash FROM items WHERE id = ?", (item,))
-        needed = {f"{h}.txt" for h in (rows[0] if rows else ()) if h}
+        needed = {h for h in (rows[0] if rows else ()) if h}
         for found in (self.files / str(item)).glob("*"):
-            if found.name not in needed:
+            if found.name.split(".")[0] not in needed:
                 found.unlink(missing_ok=True)
 
     def _execute(self, sql, args=()):
@@ -504,8 +654,8 @@ class Context:
 class TaskView:
     """The Context as one Task sees it: the items of its repositories, and the ones added to this Task alone."""
 
-    def __init__(self, context, task_id):
-        self.context, self.scope = context, task_scope(task_id)
+    def __init__(self, context, task_id, connectors=None):
+        self.context, self.scope, self.connectors = context, task_scope(task_id), connectors
 
     def search(self, request, repos, limit):
         return self.context.search(request, [*repos, self.scope], limit)
@@ -516,14 +666,25 @@ class TaskView:
     def read(self, item, repos):
         return self.context.read(item, [*repos, self.scope])
 
+    def offer_finding(self, *args, **kwargs):
+        return self.context.offer_finding(*args, task_id=self.scope.removeprefix("task:"), **kwargs)
 
-def _size_of(text):
-    return len(text.encode("utf-8", "surrogatepass"))
+
+def _size_of(content):
+    return len(content.data) if isinstance(content, Blob) else len(content.encode("utf-8", "surrogatepass"))
+
+
+def _decoded(data):
+    try:
+        return base64.b64decode(data, validate=True) if isinstance(data, str) else None
+    except ValueError:
+        return None
 
 
 def _mb(n):
     return f"{n / 1_000_000:.1f} MB" if n >= 100_000 else f"{n:,} bytes"
 
 
-def _digest(text):
-    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+def _digest(content):
+    data = content.data if isinstance(content, Blob) else content.encode("utf-8", "surrogatepass")
+    return hashlib.sha256(data).hexdigest()

@@ -22,7 +22,6 @@ const NAV = [
   { href: "#/ask", label: "Ask", icon: MessageCircleQuestion, match: (p: string) => p === "/ask" },
   { href: "#/review", label: "Review", icon: GitPullRequest, match: (p: string) => p === "/review" },
   { href: "#/automations", label: "Automations", icon: CalendarClock, match: (p: string) => p === "/automations" },
-  { href: "#/context", label: "Context", icon: BookOpen, match: (p: string) => p === "/context" },
 ];
 
 export default function Shell() {
@@ -94,8 +93,7 @@ export default function Shell() {
   const nav = (
     <nav className="flex h-full min-h-0 flex-col p-3" aria-label="Main">
       <div className="mb-3 flex items-center gap-2.5 px-1">
-        <span aria-hidden className="grid size-7 place-items-center rounded-lg bg-accent text-sm font-semibold text-side">C</span>
-        <span className="flex-1 font-semibold">Cloud agent</span>
+        <span className="flex-1 font-name text-[26px] leading-none tracking-tight">Turing</span>
         <a href="#/" aria-label="New task" className={icon}><Plus size={16} /></a>
       </div>
       <ul className="flex flex-col gap-0.5">
@@ -124,7 +122,7 @@ export default function Shell() {
       {searching && (
         <div className="relative mb-1 px-1">
           <input autoFocus aria-label="Search tasks" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search tasks"
-            className="h-8 w-full rounded-lg bg-ground px-3 pr-8 text-ink outline-none ring-1 ring-line placeholder:text-faint focus:ring-dim" />
+            className="h-8 w-full rounded-lg bg-ground px-3 pr-8 text-ink outline-none placeholder:text-faint" />
           {query && <button aria-label="Clear search" onClick={() => setQuery("")} className="absolute right-2.5 top-1.5 text-faint hover:text-ink"><X size={14} /></button>}
         </div>)}
 
@@ -137,6 +135,7 @@ export default function Shell() {
               <details key={g.repo} open className="mt-1">
                 <summary title={g.repo} className="flex cursor-pointer list-none items-center gap-1.5 rounded-md px-3 py-1 text-xs text-faint hover:text-ink [&::-webkit-details-marker]:hidden">
                   <Folder size={12} className="shrink-0" aria-hidden /><span className="min-w-0 flex-1 truncate">{g.repo}</span><span className="tabular-nums">{g.tasks.length}</span>
+                  {g.tasks.length > 1 && <a href={`#/context/${g.repo}`} aria-label={`Memory for ${g.repo}`} title="Memory shared by these Tasks" onClick={(e) => e.stopPropagation()} className="rounded p-0.5 hover:bg-raised hover:text-ink"><BookOpen size={12} aria-hidden /></a>}
                 </summary>
                 <ul>{g.tasks.map(row)}</ul>
               </details>))}
@@ -151,7 +150,7 @@ export default function Shell() {
     <div className="grid h-dvh grid-rows-[auto_1fr] md:grid-cols-[260px_1fr] md:grid-rows-1">
       <header className="flex h-12 items-center gap-3 border-b border-line px-3 md:hidden">
         <button aria-label="Menu" aria-expanded={open} onClick={() => setOpen(!open)} className="rounded-lg p-2 text-dim hover:text-ink"><Menu size={18} /></button>
-        <span className="font-semibold">Cloud agent</span>
+        <span className="font-name text-2xl leading-none">Turing</span>
       </header>
       <aside className={`${open ? "block" : "hidden"} min-h-0 bg-side md:block md:border-r md:border-line`}>{nav}</aside>
       <main className={`${open ? "hidden" : ""} min-h-0 min-w-0 md:block`}>
@@ -160,7 +159,7 @@ export default function Shell() {
           : path === "/ask" ? <Ask tasks={tasks ?? []} />
           : path === "/review" ? <Review tasks={tasks ?? []} />
           : path === "/automations" ? <Automations />
-          : path === "/context" ? <Context />
+          : path.startsWith("/context/") ? <Context key={path} repo={decodeURIComponent(path.slice(9))} />
           : <Home tasks={tasks} />}
       </main>
     </div>

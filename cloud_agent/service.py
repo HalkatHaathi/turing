@@ -1,5 +1,7 @@
 import fcntl
+import hashlib
 import os
+import posixpath
 import re
 import textwrap
 import threading
@@ -11,6 +13,7 @@ from dbos import DBOS, SetWorkflowID
 
 from . import changes, loop, repos
 from .automations import Automations
+from .connectors import ConnectorView
 from .context import TaskView, task_scope
 from .events import EventLog
 from .git import git, patch_since, paths
@@ -54,11 +57,12 @@ class TaskService(LiveView):
     """The one public way to submit Tasks and see what happened to them."""
 
     def __init__(self, db_path, provider, new_sandbox, github, clock=time.monotonic, max_running=MAX_RUNNING,
-                 providers=None, risky=None, keep=False, output_limits=None, context=None):
+                 providers=None, risky=None, keep=False, output_limits=None, context=None, connectors=None):
         self.log = EventLog(db_path, **(output_limits or {}))
         self.log.prune_outputs()
         self.automations = Automations(db_path)
         self.context = context  # the Context items, when this Host can search them
+        self.connectors = connectors  # the Connectors (remote MCP servers), when this Host has a registry
         self.provider = provider  # for Tasks that name none
         self.providers = providers  # each person's own
         self.risky = risky  # each person's own list of Risky commands
@@ -93,9 +97,10 @@ class TaskService(LiveView):
         if items and self.context is None:
             raise ValueError("this Host does not keep Context items")
         for item in items:  # refused whole, before the Task exists, if any is not acceptable
-            self.context.check(item.get("name"), item.get("title", ""), item.get("text"))
+            self.context.check(item.get("name"), item.get("title", ""), item.get("text"), item.get("data"))
         for item in items:
-            self.context.add(repo, item.get("title", ""), item["text"], creator, name=item.get("name"), task=task_id)
+            self.context.add(repo, item.get("title", ""), item.get("text"), creator, name=item.get("name"), task=task_id,
+                             data=item.get("data"))
         self.log.append(task_id, "submitted", repo=repo, request=request, creator=creator, provider=provider,
                         **({"kind": "ask"} if ask else {}), **({"attach": attach} if attach else {}))
         if review:
@@ -131,7 +136,7 @@ class TaskService(LiveView):
     def _owned(self, person, name):
         if name is not None and not (self.providers and any(
                 p["name"] == name for p in self.providers.names(person))):
-            raise ValueError(f"{person} has no Provider named {name}")
+            raise ValueError(f"Add a model provider in Settings first" if not name else f"{person} has no Provider named {name}")
 
     def _risky_for(self, task_id):
         creator = self.events(task_id)[0].get("creator")
@@ -519,7 +524,8 @@ class TaskService(LiveView):
         base = git(sandbox, "write-tree").strip()
         self.log.append(task_id, "sandbox_ready", base=base, commit=start)
         self._read_notes(task_id, sandbox, events)
-        self._find_context(task_id, self.events(task_id))
+        self._note_connectors(task_id, self.events(task_id))
+        self._find_context(task_id, self.events(task_id), sandbox)
         testing = Testing(task_id, self.log, sandbox, base, start)
         testing.recall(events)
         carried = self._carry(events, repo)
@@ -624,7 +630,8 @@ class TaskService(LiveView):
             parts.append(repos.Part(repo, folder, box, start, base, testing))
             resumed = resumed or bool(earlier)
         self._read_notes(task_id, parts[0].box, events)
-        self._find_context(task_id, self.events(task_id))
+        self._note_connectors(task_id, self.events(task_id))
+        self._find_context(task_id, self.events(task_id), parts[0].box)
         testing = repos.MultiTesting(parts)
 
         def save_work():
@@ -858,9 +865,9 @@ class TaskService(LiveView):
         if not before or before[-1]["text"] != text:
             self.log.append(task_id, "repo_notes", names=names, text=text)
 
-    def replace_context(self, item, title, text, by, name=None):
+    def replace_context(self, item, title, text, by, name=None, data=None):
         """Replace a Context item (its uploader or the Host owner may); working Tasks are told what they were given is old."""
-        row = self.context.replace(item, title, text, by, name)
+        row = self.context.replace(item, title, text, by, name, data)
         if row:
             self._tell_outdated(row, "replaced")
         return row
@@ -892,7 +899,27 @@ class TaskService(LiveView):
                                 **({"folder": True} if row.get("folder") else {}))
 
     def _context_of(self, task_id):
-        return TaskView(self.context, task_id) if self.context else None
+        if not (self.context or self.connectors):
+            return None
+        view = ConnectorView(self.connectors, [repo for repo, _ in repos.of(self.events(task_id)[0])]) if self.connectors else None
+        return TaskView(self.context, task_id, view)
+
+    def add_connector(self, repo, name, url, token, by):
+        """Connect an MCP server to a repository with a token; the whole team's Tasks there will act with this login."""
+        return self.connectors.add(repo, name, url, token, by)
+
+    def remove_connector(self, connector, by):
+        """The person who connected it, or the Host owner. Running Tasks cannot call it again."""
+        return self.connectors.remove(connector, by)
+
+    def _note_connectors(self, task_id, events):
+        """Tell the Task, once, which Connectors its repositories have; their tools are loaded on request."""
+        if self.connectors is None or any(e["type"] == "connectors" for e in events):
+            return
+        groups = ConnectorView(self.connectors, [repo for repo, _ in repos.of(events[0])]).groups()
+        if groups:
+            self.log.append(task_id, "connectors", groups=[
+                {"group": g, "name": row["name"], "status": self.connectors.status(row["id"])} for g, row in groups.items()])
 
     def context_use(self, task_id):
         events = self.events(task_id)
@@ -903,12 +930,12 @@ class TaskService(LiveView):
         return {"parts": loop.context_parts(events), **loop.token_use(events),
                 "window": getattr(provider, "window", loop.WINDOW), "compact_at": getattr(provider, "compact_at", loop.COMPACT_AT)}
 
-    def add_task_context(self, task_id, title, text, by, name=None):
+    def add_task_context(self, task_id, title, text, by, name=None, data=None):
         """An item only this Task can see; its creator may add one at any time."""
         task = self.task(task_id)
         if task["creator"] != by:
             raise PermissionError("only the person who created a Task can add to its Context")
-        return self.context.add(self.events(task_id)[0]["repo"], title, text, by, name=name, task=task_id)
+        return self.context.add(self.events(task_id)[0]["repo"], title, text, by, name=name, task=task_id, data=data)
 
     def delete_task(self, task_id, by):
         """Remove a Task that is not working: its events, saved outputs and its own Context items."""
@@ -921,15 +948,68 @@ class TaskService(LiveView):
             self.context.remove_task(task_id)
         self.log.delete(task_id)
 
-    def _find_context(self, task_id, events):
+    def findings(self, repo, person):
+        """The Findings of a repository, each with whether this person may approve, edit or reject it."""
+        out = []
+        for found in self.context.findings(repo):
+            try:
+                creator = self.task(found["task_id"])["creator"]
+            except KeyError:  # the Task was deleted
+                creator = None
+            may = person is not None and person in (creator, self.context.owner)
+            out.append({**found, "can_decide": may and found["state"] == "offered",
+                        "can_delete": may and found["state"] == "approved"})
+        return out
+
+    def decide_finding(self, finding_id, by, action, claim=None, replaces=None):
+        """The Task creator or the Host owner approves (maybe editing it, maybe replacing an older one), rejects, or
+        deletes an approved one."""
+        found = self.context.finding(finding_id)
+        try:
+            creator = self.task(found["task_id"])["creator"]
+        except KeyError:
+            creator = None
+        if by is None or by not in (creator, self.context.owner):
+            raise PermissionError("only the person who created the Task, or the Host owner, may decide this finding")
+        if action == "delete":
+            return self.context.delete_finding(finding_id)
+        self.context.decide_finding(finding_id, action, by, claim, replaces)
+
+    def _visible_findings(self, plan, sandbox):
+        """Approved Findings of these repositories that may be shown now, and how many are hidden because the file
+        they rest on has changed. A Finding shows as the person approved it."""
+        folders, shown, hidden, used = dict(plan), [], 0, 0
+        for found in self.context.approved(list(folders)):
+            if found["file_hash"]:
+                try:
+                    now = hashlib.sha256(sandbox.read_file(posixpath.join(folders[found["repo"]], found["file_rel"]))
+                                         .encode("utf-8", "surrogateescape")).hexdigest()
+                except Exception:
+                    now = None
+                if now != found["file_hash"]:
+                    hidden += 1
+                    continue
+            evidence = found["evidence"]
+            source = (f"file {evidence['path']}" if evidence["type"] == "file" else
+                      f"command `{evidence['command']}` printed `{evidence['expected']}`" if evidence["type"] == "command"
+                      else f"{evidence['type']}: {evidence['reference']}")
+            used += len(found["claim"]) + len(source)
+            if used > 8_000:  # shortcut: no search of Findings yet; the newest come first
+                break
+            shown.append({"id": found["id"], "claim": found["claim"], "checked": found["checked"], "source": source})
+        return shown, hidden
+
+    def _find_context(self, task_id, events, sandbox=None):
         """What the Context items say about the request, searched once for each request: a resumed Task reads the same."""
-        names = [repo for repo, _ in repos.of(events[0])]
+        plan = repos.of(events[0])
+        names = [repo for repo, _ in plan]
         if self.context is None or any(e["type"] == "context" for e in loop.since_followup(events)):
             return
         self.context.wait_scope(task_scope(task_id), 60)  # items given with the request are searched too
         names.append(task_scope(task_id))
         ready, total = self.context.count(names)
-        if not total:
+        findings, hidden = self._visible_findings(plan, sandbox) if sandbox is not None else ([], 0)
+        if not total and not findings:
             return
         asked = [e for e in events if e["type"] in ("submitted", "followup")][-1]
         window = getattr(self._provider_for(task_id), "window", loop.WINDOW)
@@ -947,6 +1027,7 @@ class TaskService(LiveView):
             unavailable = f"{type(error).__name__}: {error}"[:300]
         self.log.append(task_id, "context", passages=shown, items=ready, unready=total - ready,
                         folders=[{"name": n, "items": c or 0} for n, c in self.context.folders(names)],
+                        findings=findings, findings_hidden=hidden,
                         **({"unavailable": unavailable} if unavailable else {}))
 
     def _set_up(self, task_id, sandbox, log=None):

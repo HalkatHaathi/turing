@@ -47,7 +47,7 @@ class FolderTest(unittest.TestCase):
         done = self.upload(entries=[
             *DOCS, {"path": ".git/config", "text": "x"}, {"path": "node_modules/a/index.js", "text": "x"},
             {"path": "config/.env", "text": "A=1"}, {"path": "deploy.pem", "text": "x"},
-            {"path": "paper.pdf", "text": None}, {"path": "package-lock.json", "text": "{}"},
+            {"path": "paper.png", "text": None}, {"path": "package-lock.json", "text": "{}"},
             {"path": "notes.md", "text": "-----BEGIN RSA PRIVATE KEY-----\nabc"}, {"path": "empty.md", "text": " "},
             {"path": "../escape.md", "text": "x"}, {"path": "intro.md", "text": "again"}])
         reasons = dict(done["skipped"])
@@ -56,7 +56,7 @@ class FolderTest(unittest.TestCase):
         self.assertIn("node_modules", reasons["node_modules/a/index.js"])
         self.assertIn("secrets", reasons["config/.env"])
         self.assertIn("secrets", reasons["deploy.pem"])
-        self.assertIn("unsupported type (.pdf)", reasons["paper.pdf"])
+        self.assertIn("unsupported type (.png)", reasons["paper.png"])
         self.assertEqual(reasons["package-lock.json"], "a lock file")
         self.assertIn("private key", reasons["notes.md"])
         self.assertIn("give some text", reasons["empty.md"])
@@ -66,8 +66,8 @@ class FolderTest(unittest.TestCase):
 
     def test_a_folder_of_nothing_usable_is_refused_with_the_first_reason(self):
         self.start()
-        with self.assertRaisesRegex(ValueError, "no file of this folder can be used: a.pdf unsupported type"):
-            self.context.add_folder(REPO, "x", [{"path": "a.pdf", "text": None}], ALICE)
+        with self.assertRaisesRegex(ValueError, "no file of this folder can be used: a.png unsupported type"):
+            self.context.add_folder(REPO, "x", [{"path": "a.png", "text": None}], ALICE)
 
     def test_several_folders_stay_apart_and_the_same_name_replaces_the_whole_copy(self):
         self.start()
