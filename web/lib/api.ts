@@ -10,6 +10,7 @@ export type Automation = { id: string; name: string; repo: string; request: stri
 export type Ev = { type: string; text?: string; output?: string; reason?: string; command?: string; status?: string;
   name?: string; path?: string; decision?: string; files?: Edit[]; tool_calls?: { id: string; name: string; input: Record<string, unknown> }[]; [k: string]: unknown };
 export type Edit = { path: string; status: string; added: number; removed: number; by: string; decision?: string };
+export type ContextItem = { id: number; title: string; added_by: string; added_at: number; state: "waiting" | "indexing" | "ready" | "failed"; reason?: string; chars: number };
 export type Provider = { name: string; format: string; model: string; window: number; compact_at: number };
 
 export async function call<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {

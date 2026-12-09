@@ -1,12 +1,13 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDownUp, CalendarClock, CircleAlert, CircleDashed, CircleCheck, CircleX, Folder, GitPullRequest, LoaderCircle, Menu, MessageCircleQuestion, Pin, Plus, Search, Settings as Gear, SquareTerminal, X } from "lucide-react";
+import { ArrowDownUp, BookOpen, CalendarClock, CircleAlert, CircleDashed, CircleCheck, CircleX, Folder, GitPullRequest, LoaderCircle, Menu, MessageCircleQuestion, Pin, Plus, Search, Settings as Gear, SquareTerminal, X } from "lucide-react";
 import { call, line, title, Task } from "@/lib/api";
 import { toneText } from "./bits";
 import Home from "./Home";
 import Ask from "./Ask";
 import Review from "./Review";
 import Automations from "./Automations";
+import Context from "./Context";
 import TaskView from "./TaskView";
 import Settings from "./Settings";
 
@@ -21,6 +22,7 @@ const NAV = [
   { href: "#/ask", label: "Ask", icon: MessageCircleQuestion, match: (p: string) => p === "/ask" },
   { href: "#/review", label: "Review", icon: GitPullRequest, match: (p: string) => p === "/review" },
   { href: "#/automations", label: "Automations", icon: CalendarClock, match: (p: string) => p === "/automations" },
+  { href: "#/context", label: "Context", icon: BookOpen, match: (p: string) => p === "/context" },
 ];
 
 export default function Shell() {
@@ -158,6 +160,7 @@ export default function Shell() {
           : path === "/ask" ? <Ask tasks={tasks ?? []} />
           : path === "/review" ? <Review tasks={tasks ?? []} />
           : path === "/automations" ? <Automations />
+          : path === "/context" ? <Context />
           : <Home tasks={tasks} />}
       </main>
     </div>

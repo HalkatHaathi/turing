@@ -53,10 +53,11 @@ class TaskService(LiveView):
     """The one public way to submit Tasks and see what happened to them."""
 
     def __init__(self, db_path, provider, new_sandbox, github, clock=time.monotonic, max_running=MAX_RUNNING,
-                 providers=None, risky=None, keep=False, output_limits=None):
+                 providers=None, risky=None, keep=False, output_limits=None, context=None):
         self.log = EventLog(db_path, **(output_limits or {}))
         self.log.prune_outputs()
         self.automations = Automations(db_path)
+        self.context = context  # the Context items, when this Host can search them
         self.provider = provider  # for Tasks that name none
         self.providers = providers  # each person's own
         self.risky = risky  # each person's own list of Risky commands
@@ -511,6 +512,7 @@ class TaskService(LiveView):
         base = git(sandbox, "write-tree").strip()
         self.log.append(task_id, "sandbox_ready", base=base, commit=start)
         self._read_notes(task_id, sandbox, events)
+        self._find_context(task_id, self.events(task_id))
         testing = Testing(task_id, self.log, sandbox, base, start)
         testing.recall(events)
         carried = self._carry(events, repo)
@@ -615,6 +617,7 @@ class TaskService(LiveView):
             parts.append(repos.Part(repo, folder, box, start, base, testing))
             resumed = resumed or bool(earlier)
         self._read_notes(task_id, parts[0].box, events)
+        self._find_context(task_id, self.events(task_id))
         testing = repos.MultiTesting(parts)
 
         def save_work():
@@ -846,6 +849,31 @@ class TaskService(LiveView):
         names, text = " and ".join(found), "".join(f"\n## {n}\n{t}\n" for n, t in found.items())
         if not before or before[-1]["text"] != text:
             self.log.append(task_id, "repo_notes", names=names, text=text)
+
+    def _find_context(self, task_id, events):
+        """What the Context items say about the request, searched once for each request: a resumed Task reads the same."""
+        names = [repo for repo, _ in repos.of(events[0])]
+        if self.context is None or any(e["type"] == "context" for e in loop.since_followup(events)):
+            return
+        ready, total = self.context.count(names)
+        if not total:
+            return
+        asked = [e for e in events if e["type"] in ("submitted", "followup")][-1]
+        window = getattr(self._provider_for(task_id), "window", loop.WINDOW)
+        room = int(min(window * 0.05, 8_000)) * loop.CHARS_PER_TOKEN  # of the context window, in characters
+        shown, used, unavailable = [], 0, None
+        try:
+            for hit in self.context.search(asked.get("request") or asked["text"], names, 20):
+                left = room - used
+                if left < 200:  # too little room for a passage that says anything
+                    break
+                # shortcut: no cut-off for how poor a match may be; the best passages come first, so the room is what limits
+                shown.append({"item": hit["item"], "source": hit["title"], "text": hit["text"][:left]})
+                used += len(shown[-1]["text"])
+        except Exception as error:  # the Task goes on without; the stream says why
+            unavailable = f"{type(error).__name__}: {error}"[:300]
+        self.log.append(task_id, "context", passages=shown, items=ready, unready=total - ready,
+                        **({"unavailable": unavailable} if unavailable else {}))
 
     def _set_up(self, task_id, sandbox, log=None):
         if sandbox.run(f"test -f {SETUP_SCRIPT}")[0]:

@@ -25,14 +25,15 @@ class BrowserTest(unittest.TestCase):
     ask = test_web.WebTest.ask
 
     def start(self, replies, at=99, provider=Seeing):
-        self.provider = provider(replies, at=at)
+        replies = [replies[0], base.call("load_tools", group="browser"), *replies[1:]]  # the browser is loaded on request
+        self.provider = provider(replies, at=at + 1 if at < 99 else at)
         self.addCleanup(self.provider.release.set)
         self.service = TaskService(self.tmp / "events.db", self.provider, LocalSandbox, self.github, keep=True)
         self.task_id = self.service.submit(str(self.repo), "Look", wait=False, creator="alice@example.test")
         return self.service, self.task_id
 
     def results(self):
-        return [e for e in self.service.events(self.task_id) if e["type"] == "tool_result"][1:]
+        return [e for e in self.service.events(self.task_id) if e["type"] == "tool_result"][2:]
 
     def test_the_agent_opens_clicks_types_and_takes_a_screenshot(self):
         service, task_id = self.start([base.NO_TESTS, browse("open", url="http://example.test/"),
@@ -62,7 +63,7 @@ class BrowserTest(unittest.TestCase):
         self.until(service, task_id, "no_changes")
         counts = [sum(bool(m.get("image")) for m in seen) for seen in self.provider.seen]
         self.assertLessEqual(max(counts), 20)
-        self.assertGreaterEqual(counts[6], 5)  # not dropped one at a time, which would lose the cache every step
+        self.assertGreaterEqual(counts[7], 5)  # not dropped one at a time, which would lose the cache every step
         self.assertLess(sum(e["type"] == "pruned" for e in service.events(task_id)), 4)  # 25 pictures, a few prunings
 
     def test_the_creator_takes_over_and_hands_back(self):

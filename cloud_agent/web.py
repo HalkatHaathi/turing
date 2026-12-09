@@ -332,6 +332,9 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                 return self.send(200, service.providers.names(person) if service.providers else [])
             if parts == ["api", "automations"]:
                 return self.send(200, service.automations.list(person))
+            if parts == ["api", "context"] and service.context:
+                repo = urllib.parse.parse_qs(url.query).get("repo", [""])[0]
+                return self.send(200, service.context.items(repo) if repo_ok(repo) else [])
             if parts[:2] == ["api", "tasks"] and len(parts) == 2:
                 return self.send(200, service.tasks())
             if parts[:2] == ["api", "tasks"] and len(parts) in (3, 4):
@@ -408,6 +411,15 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=is_github_repo, de
                         and service.providers:
                     service.providers.remove(person, urllib.parse.unquote(parts[2]))
                     return self.send(200, service.providers.names(person))
+                if parts == ["api", "context"] and service.context:
+                    repo = _words(body.get("repo"))
+                    if not repo_ok(repo):
+                        return self.send(400, {"error": "give a GitHub repository as owner/name"})
+                    try:
+                        service.context.add(repo, _words(body.get("title")), body.get("text"), person)
+                    except ValueError as error:
+                        return self.send(400, {"error": str(error)})
+                    return self.send(201, service.context.items(repo))
                 if parts == ["api", "automations"]:
                     name, repo, request = (body.get(k) for k in ("name", "repo", "request"))
                     minutes = EVERY.get(body.get("every"))

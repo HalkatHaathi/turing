@@ -2,12 +2,14 @@
 import base64
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import weakref
+import zlib
 import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -231,3 +233,46 @@ class RecordingGitHub:
 def _git(*args, cwd=None, input=None):
     done = subprocess.run(["git", *args], cwd=cwd, input=input, check=True, capture_output=True)
     return done.stdout.decode().strip()
+
+
+class HashEmbedder:
+    """Stands in for the embedding model: words land in buckets, so texts sharing words have similar vectors."""
+    name = "hash"
+
+    def embed(self, texts):
+        out = []
+        for text in texts:
+            vector = [0.0] * 128
+            for word in re.findall(r"\w+", text.lower()):
+                vector[zlib.crc32(word.encode()) % 128] += 1.0
+            norm = sum(v * v for v in vector) ** 0.5 or 1.0
+            out.append([v / norm for v in vector])
+        return out
+
+
+class MemoryIndex:
+    """Stands in for Qdrant: points kept in memory, ranked by meaning and by words, the two fused by rank."""
+
+    def __init__(self):
+        self.points, self.searches, self.broken = {}, 0, None
+
+    def upsert(self, points):
+        self.points.update({p["id"]: p for p in points})
+
+    def forget(self, item):
+        self.points = {i: p for i, p in self.points.items() if p["payload"]["item"] != item}
+
+    def search(self, dense, sparse, repos, limit):
+        self.searches += 1
+        if self.broken:
+            raise RuntimeError(self.broken)
+        mine = [p for p in self.points.values() if p["payload"]["repo"] in repos]
+        wanted = dict(zip(sparse["indices"], sparse["values"]))
+        by_meaning = sorted(mine, key=lambda p: -sum(a * b for a, b in zip(dense, p["dense"])))
+        by_words = sorted(mine, key=lambda p: -sum(v * wanted.get(i, 0) for i, v in zip(
+            p["sparse"]["indices"], p["sparse"]["values"])))
+        score = {}
+        for ranking in (by_meaning, by_words):
+            for rank, point in enumerate(ranking):
+                score[point["id"]] = score.get(point["id"], 0) + 1 / (60 + rank)
+        return [p["payload"] for p in sorted(mine, key=lambda p: -score[p["id"]])[:limit]]

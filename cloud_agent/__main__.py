@@ -4,7 +4,10 @@ import argparse
 import json
 import threading
 import os
+import secrets
 
+from . import qdrant
+from .context import Context, LocalEmbedder
 from .docker_sandbox import DockerSandbox
 from .fakes import LocalSandbox, RecordingGitHub, ScriptedProvider
 from .github import GitHubApp
@@ -42,6 +45,10 @@ def main():
                         help="most disk one Task's saved outputs may take (default 50)")
     parser.add_argument("--output-host-mb", type=int, default=1000, metavar="MB",
                         help="most disk all saved outputs may take (default 1000)")
+    parser.add_argument("--qdrant-url", default="http://127.0.0.1:6333", help="where Qdrant, the vector database for "
+                        "Context items, answers (default: on this computer)")
+    parser.add_argument("--start-qdrant", action="store_true",
+                        help="run Qdrant in Docker (this pulls its image once), reachable from this computer only")
     parser.add_argument("--db", default="events.db", help="Event log file")
     parser.add_argument("--env-file", default=".env", help="where the Provider settings are")
     args = parser.parse_args()
@@ -74,13 +81,23 @@ def main():
         parser.error("give both a repository and a request, or neither")
     new_sandbox = DockerSandbox if args.sandbox == "docker" else LocalSandbox
     github = _GitHubs(args.env_file)
+    context = None
+    if args.web:
+        key_file = f"{args.db}.qdrant"  # the key Qdrant answers to; only this account may read it
+        if not os.path.exists(key_file):
+            with open(os.open(key_file, os.O_WRONLY | os.O_CREAT, 0o600), "w") as file:
+                file.write(secrets.token_urlsafe(32))
+        key = open(key_file).read().strip()
+        if args.start_qdrant:
+            qdrant.start(key)
+        context = Context(args.db, LocalEmbedder(), qdrant.Qdrant(args.qdrant_url, key))
     try:
         if args.repo:
             github.of(args.repo)
         service = TaskService(args.db, provider, new_sandbox, github, max_running=args.tasks_at_once,
                               providers=ProviderStore(args.db) if args.web else None,
                               risky=RiskyList(args.db) if args.web else None,
-                              keep=bool(args.web), output_limits=limits)  # the editor needs a kept Sandbox
+                              keep=bool(args.web), output_limits=limits, context=context)  # the editor needs a kept Sandbox
         if args.web:
             from . import web
             threading.Thread(target=service.wait, daemon=True).start()  # Tasks the last Host left unfinished
