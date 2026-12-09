@@ -94,8 +94,8 @@ def replacements(events):
         elif index < long_upto and size > LONG:
             if call["name"] == "read_file":
                 text = f"[{size} characters of a file left out to save room: read it again if you need it]"
-            elif call["name"] == "fetch_output":
-                text = f"[{size} characters left out to save room: call fetch_output again if you need them]"
+            elif call["name"] in ("fetch_output", "search_context", "read_context"):
+                text = f"[{size} characters left out to save room: call {call['name']} again if you need them]"
             elif str(index) in refs:
                 text = (f"[{size} characters left out to save room. fetch_output with ref "
                         f'"{refs[str(index)]}" and start "0" shows them]')
@@ -141,7 +141,7 @@ def for_compaction(task_id, log, events):
     summarised = _summarised(events)
     for index, event, call in _results(events):
         if summarised <= index < upto and index not in gone and len(event["output"]) > LONG \
-                and call["name"] not in ("read_file", "fetch_output"):
+                and call["name"] not in ("read_file", "fetch_output", "search_context", "read_context"):
             # an output that was cut is already saved whole
             refs[str(index)] = f"out-{event.get('saved') or log.save_output(task_id, event['output'])}"
     mark = {"upto": upto, "compact": True, "images_before": _images_before(events), "refs": refs}

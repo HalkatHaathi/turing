@@ -532,7 +532,7 @@ class TaskService(LiveView):
         try:
             final_reply = loop.run(task_id, self.log, self._provider_for(task_id), sandbox, testing,
                                    resumed=bool(earlier), check_time=check_time,
-                                   risky=self._risky_for(task_id))
+                                   risky=self._risky_for(task_id), context=self.context)
             if self._stopped(task_id):  # pressed during the tests
                 raise loop.Stopped()
         except loop.Stopped:
@@ -632,7 +632,8 @@ class TaskService(LiveView):
         while True:
             try:
                 final_reply = loop.run(task_id, self.log, self._provider_for(task_id), sandbox, testing,
-                                       resumed=resumed, check_time=check_time, risky=self._risky_for(task_id))
+                                       resumed=resumed, check_time=check_time, risky=self._risky_for(task_id),
+                                       context=self.context)
                 resumed = False
                 if self._stopped(task_id):
                     raise loop.Stopped()

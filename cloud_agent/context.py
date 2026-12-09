@@ -88,6 +88,12 @@ class Context:
                              "WHERE repo = ? ORDER BY id", (repo,))
         return [dict(zip(("id", "title", "added_by", "added_at", "state", "reason", "chars"), row)) for row in rows]
 
+    def read(self, item, repos):
+        """(title, text) of an item of these repositories, or None."""
+        marks = ",".join("?" * len(repos))
+        rows = self._execute(f"SELECT title, text FROM items WHERE id = ? AND repo IN ({marks})", (item, *repos))
+        return rows[0] if rows else None
+
     def count(self, repos):
         """(items ready, items in all) of these repositories."""
         marks = ",".join("?" * len(repos))

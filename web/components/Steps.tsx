@@ -11,6 +11,8 @@ export type Step = { key: number; kind: "you" | "agent" | "run" | "note" | "edit
 const describe = (c: { name: string; input: Record<string, unknown> }) => {
   const i = c.input, tool = c.name;
   if (tool.startsWith("browser_")) return { tool, title: "Browser " + tool.slice(8), body: Object.values(i).join(" ") };
+  if (tool === "search_context") return { tool, title: "Searched context", body: String(i.query ?? "") };
+  if (tool === "read_context") return { tool, title: "Read context item", body: `${i.item}${i.start && i.start !== "0" ? ` from character ${i.start}` : ""}` };
   if (typeof i.command === "string") return { tool, title: tool === "run_command" ? "Ran" : tool.replace(/_/g, " "), body: i.command };
   if (typeof i.path === "string") return { tool, title: tool === "read_file" ? "Read" : tool === "write_file" ? "Wrote" : tool.replace(/_/g, " "), body: i.path };
   return { tool, title: tool.replace(/_/g, " "), body: JSON.stringify(i) };
