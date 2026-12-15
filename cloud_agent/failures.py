@@ -10,6 +10,7 @@ import re
 import sqlite3
 import threading
 import time
+import urllib.request
 from contextlib import closing
 
 from . import insights
@@ -58,6 +59,30 @@ def model_check(provider, text):
     if not answer or answer.upper().rstrip(".") == "NONE" or len(answer) > 2 * LONG:
         return None
     return scrub(answer)  # the model's own answer is filtered too
+
+
+JEV_MODEL, JEV_LEVEL = "~typesafe/jev-latest", 0.5
+JEV_QUESTION = {"sensitive": {"type": "noul", "instructions": (
+    "Does this error message still contain personal or sensitive data: a person's name, email, username, token, key, "
+    "password, private address, file path, repository name, or code or file contents? Placeholders such as <email>, "
+    "<path>, <repo>, <ip> or <secret> mean the data was already removed and are fine."),
+    "criteria": {"true": "It contains such data", "false": "It only describes what failed"}}}
+
+
+def jev_check(key, base_url, model=JEV_MODEL):
+    """A check that asks OpenRouter's Jev one typed question: does the (already filtered) message still hold anything personal?
+    Below the level the filtered text is kept as it is; at or above it, or on any error, nothing is (only the kind)."""
+    def check(login, text):
+        body = json.dumps({"model": model, "state": [text], "questions": JEV_QUESTION}).encode()
+        request = urllib.request.Request(base_url.rstrip("/") + "/decisions", body,
+                                         {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+        try:
+            with insights.timed("jev", "decisions"), urllib.request.urlopen(request, timeout=20) as response:
+                chance = json.loads(response.read(10_000))["answers"]["sensitive"]["noul"]
+        except Exception:  # a key never reaches a message: the error is dropped, and the kind alone is kept
+            return None
+        return text if isinstance(chance, (int, float)) and chance < JEV_LEVEL else None
+    return check
 
 
 class FailureLog:

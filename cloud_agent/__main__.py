@@ -154,6 +154,8 @@ def main():
                 for person in ([login] if login else [p for p in people.logins() if people.is_admin(p)]):
                     if service.providers.names(person):
                         return failures.model_check(service.providers.build(person, service.providers.names(person)[0]["name"]), text)
+            if "openrouter.ai" in (env.get("CLOUD_AGENT_BASE_URL") or "") and env.get("CLOUD_AGENT_API_KEY"):
+                check = failures.jev_check(env["CLOUD_AGENT_API_KEY"], env["CLOUD_AGENT_BASE_URL"])  # one typed question, no key per person
             service.failures = failures.FailureLog(args.db, insights.current(), check)
             if service.exporter:
                 service.exporter.failures = service.failures

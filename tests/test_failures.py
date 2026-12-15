@@ -1,5 +1,8 @@
 """The Failure log: messages are cleaned locally, checked by a model, and kept only if both held."""
+import http.server
+import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -51,6 +54,53 @@ class CheckTest(unittest.TestCase):
     def test_an_answer_that_cannot_be_trusted_is_dropped(self):
         for answer in ("NONE", "none.", "", "y" * 2000, RuntimeError("away")):
             self.assertIsNone(model_check(Model(answer), "x"), answer)
+
+
+class JevTest(unittest.TestCase):
+    """The Jev check, against a local stand-in for OpenRouter's /decisions."""
+
+    def serve(self, answer):
+        seen = self.seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append((self.path, self.headers["Authorization"], json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                code, body = answer
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        return f"http://127.0.0.1:{server.server_port}/api/v1"
+
+    def check(self, answer, store=None):
+        return failures.jev_check("sk-test", self.serve(answer))
+
+    def test_a_low_chance_keeps_the_filtered_text_and_a_high_one_keeps_nothing(self):
+        for chance, kept in ((0.06, "Bad credentials for <email>"), (0.49, "Bad credentials for <email>"), (0.5, None), (0.99, None)):
+            check = self.check((200, {"answers": {"sensitive": {"type": "noul", "noul": chance}}}))
+            self.assertEqual(check("ada", "Bad credentials for <email>"), kept, chance)
+
+    def test_it_asks_one_typed_question_with_only_the_filtered_text_and_the_key_in_the_header(self):
+        check = self.check((200, {"answers": {"sensitive": {"noul": 0.0}}}))
+        check("ada", "refused")
+        [(path, auth, body)] = self.seen
+        self.assertEqual((path, auth, body["model"], body["state"]), ("/api/v1/decisions", "Bearer sk-test", failures.JEV_MODEL, ["refused"]))
+        self.assertEqual(list(body["questions"]), ["sensitive"])
+        self.assertNotIn("ada", json.dumps(body))  # not the person either
+
+    def test_anything_odd_fails_closed(self):
+        for answer in ((500, {}), (200, {}), (200, {"answers": {}}), (200, {"answers": {"sensitive": {"noul": "high"}}}),
+                       (401, {"error": "bad key"})):
+            self.assertIsNone(self.check(answer)("ada", "refused"), answer)
+        self.assertIsNone(failures.jev_check("k", "http://127.0.0.1:1/api/v1")("ada", "refused"))  # nothing listening
 
 
 class LogTest(unittest.TestCase):
