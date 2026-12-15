@@ -522,6 +522,8 @@ class TaskService(LiveView):
             except loop.Interrupted as error:
                 self.log.append(task_id, "interrupted", reason=str(error))
                 insights.fail("task", "run", "interrupted", error, events[0].get("creator"), task_id)
+                if self.alerts:
+                    self.alerts.notify("sandbox_lost", events[0].get("creator"), task_id, "resuming", mute=600)
                 if len(attempts) < RESUMES:
                     time.sleep(RETRY_WAIT * (len(attempts) + 1))
             except Exception as error:
@@ -932,11 +934,16 @@ class TaskService(LiveView):
     @contextmanager
     def _sandbox(self, task_id):
         self._release(task_id)  # an earlier attempt's Sandbox, kept for the editor
-        manager = self.new_sandbox()
+        manager, owner = self.new_sandbox(), self.events(task_id)[0].get("creator")
+        began = time.monotonic()
         try:
             sandbox = manager.__enter__()
         except Exception as error:
+            if self.alerts:  # it is tried again, so say it once an hour
+                self.alerts.notify("sandbox_failed", owner, task_id, insights.kind_of(error), mute=3600)
             raise loop.Interrupted(f"no Sandbox: {type(error).__name__}: {error}") from None
+        if self.alerts:
+            self.alerts.notify("task_sandbox_slow", owner, task_id, f"{round(time.monotonic() - began)}_s", value=time.monotonic() - began)
         born = self.clock()
         box = {"manager": manager, "sandbox": sandbox, "born": born, "last": born, "working": True}
         if self.keep:

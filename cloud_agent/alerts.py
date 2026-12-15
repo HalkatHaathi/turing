@@ -47,6 +47,10 @@ RULES = {
     "task_cost": dict(audience="owner", label="A Task costs more than (dollars)", comparison="gt", level=5.0, window=0, min=1, unit="dollars"),
     "task_steps": dict(audience="owner", label="A Task has taken more steps than", comparison="gt", level=200, window=0, min=1, unit="count"),
     "task_compactions": dict(audience="owner", label="A Task has summarised its context more times than", comparison="gt", level=5, window=0, min=1, unit="count"),
+    # said the moment they happen, not on the check: `instant` rules have a level that is compared at that moment
+    "sandbox_failed": dict(audience="owner", kind="event", label="A Sandbox could not start for your Task"),
+    "sandbox_lost": dict(audience="owner", kind="event", label="Your Task's Sandbox was lost (the Host or Sandbox stopped) and the Task is being resumed"),
+    "task_sandbox_slow": dict(audience="owner", instant=True, label="A Sandbox took longer than this to start (seconds)", comparison="gt", level=120, window=0, min=1, unit="seconds"),
     "task_finished": dict(audience="owner", kind="event", label="A Task finished or failed"),
     "pr_ended": dict(audience="owner", kind="event", label="A pull request was merged or closed"),
 }
@@ -194,13 +198,26 @@ class Alerts:
         self.send(hook, f"Test alert: Slack is connected. {self._link('')}".strip())
 
     # --- events about a person's own Tasks
-    def notify(self, rule_id, owner, task_id, detail):
-        """Tell this person a thing happened to their Task, if they asked to hear of it."""
-        if not owner or not self._execute("SELECT 1 FROM owner_rules WHERE owner = ? AND rule = ? AND enabled = 1", (owner, rule_id)):
+    def notify(self, rule_id, owner, task_id, detail, value=None, mute=0):
+        """Tell this person a thing happened to their Task, if they asked to hear of it. `value` is compared with their
+        level for a rule that has one; `mute` keeps the same thing for the same Task quiet for that many seconds."""
+        row = self._execute("SELECT level FROM owner_rules WHERE owner = ? AND rule = ? AND enabled = 1", (owner or "", rule_id))
+        if not owner or not row:
             return
+        base = RULES[rule_id]
+        if value is not None:
+            level = base["level"] if row[0][0] is None else row[0][0]
+            if not _bad(value, level, base["comparison"]):
+                return
         hook = self._hook(owner)
         if not hook:
             return
+        now = self.clock()
+        if mute:
+            quiet = self._execute("SELECT muted_until FROM state WHERE rule = ? AND subject = ? AND owner = ?", (rule_id, task_id, owner))
+            if quiet and quiet[0][0] > now:
+                return
+            self._execute("INSERT OR REPLACE INTO state VALUES (?, ?, ?, 0, 0, 0, NULL, ?)", (rule_id, task_id, owner, now + mute))
         text = f"{RULES[rule_id]['label']}: {insights.word(detail).replace('_', ' ')} · {self._link(f'/tasks/{insights.word(task_id)}')}"
         self._deliver(hook, text)
 
@@ -272,7 +289,7 @@ class Alerts:
         out = {}
         for owner, rule_id in self._execute("SELECT owner, rule FROM owner_rules WHERE enabled = 1"):
             base = RULES.get(rule_id)
-            if base and base.get("kind", "level") == "level":
+            if base and base.get("kind", "level") == "level" and not base.get("instant"):
                 level = self._execute("SELECT level FROM owner_rules WHERE owner = ? AND rule = ?", (owner, rule_id))[0][0]
                 out.setdefault(owner, {})[rule_id] = {**base, "level": base["level"] if level is None else level, "id": rule_id}
         return out

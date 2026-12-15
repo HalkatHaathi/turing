@@ -3,6 +3,7 @@ import json
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from cloud_agent import alerts, insights
@@ -398,9 +399,46 @@ class ServiceTest(unittest.TestCase):
                              send=lambda hook, text: self.sent.append((hook, text)), sync=True)
         self.alerts.set_hook("ada", ADA_HOOK)
 
-    def host(self):
+    def host(self, sandbox=LocalSandbox):
         return TaskService(self.tmp / "events.db", ScriptedProvider([base.NO_TESTS, base.call("write_file", path="greeting.txt", content="hi\n"),
-                                                                    base.say("Done.")]), LocalSandbox, self.github, alerts=self.alerts)
+                                                                    base.say("Done.")]), sandbox, self.github, alerts=self.alerts)
+
+    def test_an_owner_hears_once_that_a_sandbox_could_not_start_and_that_the_task_is_resuming(self):
+        class Broken(LocalSandbox):
+            def __enter__(self):
+                raise OSError("docker is not running")
+
+        for rule in ("sandbox_failed", "sandbox_lost"):
+            self.alerts.set_rule(rule, "ada", enabled=True)
+        with unittest.mock.patch("cloud_agent.service.RETRY_WAIT", 0):
+            service = self.host(Broken)
+            task_id = service.submit(str(self.repo), "Fix the secret payroll bug", creator="ada")
+        self.assertEqual(service.task(task_id)["status"], "paused")  # it was tried again, and then gave up
+        self.assertEqual([(h, t) for h, t in self.sent], [
+            (ADA_HOOK, f"A Sandbox could not start for your Task: oserror · https://host.test/#/tasks/{task_id}"),
+            (ADA_HOOK, f"Your Task's Sandbox was lost (the Host or Sandbox stopped) and the Task is being resumed: resuming · https://host.test/#/tasks/{task_id}")])
+        for hidden in ("payroll", "docker"):
+            self.assertNotIn(hidden, " ".join(t for _, t in self.sent))
+
+    def test_a_slow_sandbox_is_told_only_to_the_owner_whose_level_it_passes(self):
+        class Slow(LocalSandbox):
+            def __enter__(self):
+                time.sleep(1.2)
+                return super().__enter__()
+
+        self.alerts.set_rule("task_sandbox_slow", "ada", enabled=True, level=1)
+        self.alerts.set_hook("bob", ADA_HOOK.replace("adasecret", "bobsecret"))
+        self.alerts.set_rule("task_sandbox_slow", "bob", enabled=True, level=100)
+        self.host(Slow).submit(str(self.repo), "Greet", creator="ada")
+        self.host(Slow).submit(str(self.repo), "Greet", creator="bob")
+        [(hook, text)] = [m for m in self.sent if "longer than this" in m[1]]
+        self.assertEqual(hook, ADA_HOOK)
+        self.assertRegex(text, r"^A Sandbox took longer than this to start \(seconds\): 1 s · https://host\.test/#/tasks/")
+
+    def test_these_rules_are_the_owners_and_not_the_admins(self):
+        mine = {r["id"] for r in self.alerts.rules("ada")}
+        self.assertTrue({"sandbox_failed", "sandbox_lost", "task_sandbox_slow"} <= mine)
+        self.assertFalse({"sandbox_failed", "sandbox_lost", "task_sandbox_slow"} & {r["id"] for r in self.alerts.rules()})
 
     def test_an_owner_hears_that_their_task_finished_and_that_its_pull_request_merged_with_no_content(self):
         self.alerts.set_rule("task_finished", "ada", enabled=True)
@@ -414,7 +452,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.sent[0][1], f"A Task finished or failed: pull request opened · https://host.test/#/tasks/{task_id}")
         self.assertEqual(self.sent[1][1], f"A pull request was merged or closed: merged clean · https://host.test/#/tasks/{task_id}")
         for text in (t for _, t in self.sent):
-            for hidden in ("payroll", "greeting", str(self.repo), "ada"):
+            for hidden in ("payroll", "greeting", str(self.repo), "ada@"):
                 self.assertNotIn(hidden, text)
 
     def test_nothing_is_sent_to_someone_who_did_not_ask_and_the_probe_counts_tasks_at_work(self):
