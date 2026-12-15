@@ -156,7 +156,7 @@ class ContextWebTest(unittest.TestCase):
         index = MemoryIndex()
         store = Context(self.tmp / "events.db", HashEmbedder(), index)
         service = TaskService(self.tmp / "events.db", ScriptedProvider([]), LocalSandbox, self.github, context=store)
-        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda repo: repo == "me/app")
+        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda repo, person=None: repo == "me/app")
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)

@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+from pathlib import Path
 
 from cloud_agent.fakes import LocalSandbox, RecordingGitHub, ScriptedProvider
 from cloud_agent.service import TaskService
@@ -17,6 +18,7 @@ class DyingProvider(ScriptedProvider):
 
 if __name__ == "__main__":
     db, repo, replies = sys.argv[1:]
+    Path(db + ".pid").write_text(str(os.getpid()))  # for a command that kills this Host
     service = TaskService(db, DyingProvider(json.loads(replies)), LocalSandbox, RecordingGitHub())
     if repo:
         service.submit(repo, "Greet the world")

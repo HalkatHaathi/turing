@@ -1,4 +1,4 @@
-"""The web app: identity from Tailscale, submitting Tasks and watching their steps."""
+"""The web app: signed-in people, submitting Tasks and watching their steps."""
 import http.client
 import json
 import re
@@ -18,7 +18,7 @@ WRITE = base.call("write_file", path="greeting.txt", content="hello world\n")
 class WebTest(unittest.TestCase):
     setUp = base.TaskServiceTest.setUp
 
-    def start(self, *replies, repo_ok=lambda repo: True):
+    def start(self, *replies, repo_ok=lambda repo, person=None: True):
         service = TaskService(self.tmp / "events.db", ScriptedProvider([base.NO_TESTS, *replies]),
                               LocalSandbox, self.github)
         self.server = make_server(service, "127.0.0.1", 0, repo_ok=repo_ok)
@@ -26,11 +26,24 @@ class WebTest(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         self.addCleanup(lambda: time.sleep(0.3))  # the Task has ended before the service closes
+        self.introduce()
         return service
+
+    def introduce(self, *users):
+        """These people are Teammates who have invited each other, so each may watch the other's Tasks."""
+        users = users or ("alice@example.test", "bob@example.test")
+        people = self.server.people
+        people.bootstrap.update(users)
+        for user in users:
+            people.admit(user, [user])
+        for inviter in users:
+            for other in users:
+                if other != inviter:
+                    people.invite(inviter, other)
 
     def ask(self, method, path, body=None, user="alice@example.test", **headers):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=30)
-        sent = {"Tailscale-User-Login": user, **headers} if user else dict(headers)
+        sent = {"Cookie": f"session={self.server.sessions.start(user)}", **headers} if user else dict(headers)
         if body is not None:
             sent.setdefault("Content-Type", "application/json")
         connection.request(method, path, json.dumps(body) if body is not None else None, sent)
@@ -54,20 +67,12 @@ class WebTest(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, task)
             time.sleep(0.1)
 
-    def test_nobody_gets_in_without_an_identity_from_tailscale(self):
+    def test_nobody_gets_in_without_signing_in(self):
         self.start()
-        for method, path in (("GET", "/"), ("GET", "/api/tasks"), ("POST", "/api/tasks")):
+        for method, path in (("GET", "/api/tasks"), ("POST", "/api/tasks")):
             self.assertEqual(self.ask(method, path, {} if method == "POST" else None, user=None)[0], 401, path)
-
-    def test_a_dev_user_stands_in_for_tailscale_only_when_asked(self):
-        self.start()
-        self.assertEqual(self.ask("GET", "/api/tasks", user=None)[0], 401)
-        self.server.shutdown()
-        service = TaskService(self.tmp / "other.db", ScriptedProvider([]), LocalSandbox, self.github)
-        self.server = make_server(service, "127.0.0.1", 0, dev_user="me")
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.addCleanup(self.server.server_close)
-        self.assertEqual(self.ask("GET", "/api/tasks", user=None)[0], 200)
+        status, _, response = self.ask("GET", "/", user=None)
+        self.assertEqual((status, response.getheader("Location")), (302, "/auth/signin"))
 
     def test_a_submitted_task_is_run_and_its_steps_can_be_watched(self):
         self.start(WRITE, base.say("Changed the greeting."))
@@ -113,11 +118,12 @@ class WebTest(unittest.TestCase):
                                     else [base.NO_TESTS, *replies])
         store = ProviderStore(self.tmp / "events.db", make=make)
         service = TaskService(self.tmp / "events.db", None, LocalSandbox, self.github, providers=store)
-        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda repo: True)
+        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda repo, person=None: True)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         self.addCleanup(lambda: time.sleep(0.3))
+        self.introduce()
         return made
 
     def add_provider(self, name, key, user="alice@example.test"):
@@ -136,6 +142,16 @@ class WebTest(unittest.TestCase):
         self.assertEqual(len(self.ask("GET", "/api/providers")[1]), 1)  # bob removed none of alice's
         self.ask("POST", "/api/providers/mine/remove", {})
         self.assertEqual(self.ask("GET", "/api/providers")[1], [])
+
+    def test_a_provider_is_edited_without_its_key_which_never_goes_somewhere_new(self):
+        made = self.providers()
+        self.add_provider("mine", "secret-key-1")
+        edit = {"name": "mine", "format": "anthropic", "model": "m2", "key": "", "base_url": ""}
+        status, listed, _ = self.ask("POST", "/api/providers", edit)
+        self.assertEqual((status, listed[0]["model"], made[-1]), (201, "m2", "secret-key-1"))
+        moved = {**edit, "base_url": "https://elsewhere.example"}
+        self.assertEqual(self.ask("POST", "/api/providers", moved)[0], 400)
+        self.assertEqual(self.ask("POST", "/api/providers", edit, "bob@example.test")[0], 400)
 
     def test_a_task_needs_one_of_the_creators_providers_and_a_paused_one_can_switch(self):
         self.providers(WRITE, base.say("Done."))
@@ -160,11 +176,12 @@ class WebTest(unittest.TestCase):
                               ScriptedProvider([base.NO_TESTS, base.call("run_command", command="rm greeting.txt"),
                                                 base.say("done")]),
                               LocalSandbox, self.github, risky=RiskyList(self.tmp / "events.db"))
-        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda repo: True)
+        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda repo, person=None: True)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         self.addCleanup(lambda: time.sleep(0.3))
+        self.introduce()
         task_id = self.submit()
         deadline = time.monotonic() + 30
         while not self.ask("GET", f"/api/tasks/{task_id}")[1]["pending_approval"]:
@@ -188,7 +205,7 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.ask("POST", "/api/tasks", "not an object")[0], 400)
 
     def test_only_github_repositories_are_accepted_by_default(self):
-        self.start(repo_ok=__import__("cloud_agent.web", fromlist=["x"]).is_github_repo)
+        self.start(repo_ok=lambda r, p=None: __import__("cloud_agent.web", fromlist=["x"]).is_github_repo(r))
         for repo in (str(self.repo), "../etc/passwd", "/etc", "a/b/c", "file:///etc"):
             status, _, _ = self.ask("POST", "/api/tasks", {"repo": repo, "request": "x"})
             self.assertEqual(status, 400, repo)
@@ -207,6 +224,18 @@ class WebTest(unittest.TestCase):
         bob = "bob@example.test"
         for action, body in (("mode", {"mode": "auto"}), ("review", {"path": "a", "decision": "accept"})):
             self.assertEqual(self.ask("POST", f"/api/tasks/{task['id']}/{action}", body, user=bob)[0], 403)
+
+    def test_a_deleted_task_waits_in_the_trash_until_its_creator_restores_it(self):
+        self.start(base.say("Nothing to do."))
+        task_id = self.submit()
+        self.until(task_id, "no_changes")
+        path = f"/api/tasks/{task_id}"
+        self.assertEqual(self.ask("POST", f"{path}/delete", {}, user="bob@example.test")[0], 403)
+        self.assertEqual(self.ask("POST", f"{path}/delete", {})[0], 202)
+        self.assertTrue(self.ask("GET", path)[1]["deleted"])
+        self.assertEqual(self.ask("POST", f"{path}/resume", {})[0], 409)
+        self.assertEqual(self.ask("POST", f"{path}/restore", {})[0], 202)
+        self.assertFalse(self.ask("GET", path)[1]["deleted"])
 
     def test_the_page_comes_with_protective_headers(self):
         self.start()

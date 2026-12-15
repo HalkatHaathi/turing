@@ -1,0 +1,19 @@
+# Install as /etc/systemd/system/cloud-agent.service, then: systemctl enable --now cloud-agent
+[Unit]
+Description=Cloud coding agent
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+User=agent
+WorkingDirectory=/data
+# GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, PUBLIC_URL, BOOTSTRAP_EMAILS (chmod 600, owned by agent)
+EnvironmentFile=/data/.env
+# everything the Host keeps sits beside /data/agent.db, on the EBS volume mounted at /data
+ExecStart=/opt/cloud-agent/.venv/bin/python -m cloud_agent --web 8080 --db /data/agent.db --env-file /data/.env --start-qdrant
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

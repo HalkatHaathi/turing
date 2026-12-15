@@ -22,7 +22,7 @@ class Clock:
 
 class EditorTest(unittest.TestCase):
     setUp = base.TaskServiceTest.setUp
-    ask = test_web.WebTest.ask
+    ask, introduce = test_web.WebTest.ask, test_web.WebTest.introduce
 
     def start(self, *replies):
         self.clock = Clock()
@@ -32,6 +32,7 @@ class EditorTest(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
+        self.introduce()
         self.task_id = self.service.submit(str(self.repo), "Greet", wait=False, creator="alice@example.test")
         while self.service.task(self.task_id)["status"] in ("queued", "running"):
             time.sleep(0.05)
@@ -66,7 +67,7 @@ class EditorTest(unittest.TestCase):
     def test_a_websocket_is_tunnelled(self):
         self.start(base.say("done"))
         connection = socket.create_connection(("127.0.0.1", self.server.server_port), timeout=10)
-        connection.sendall(f"GET /editor/{self.task_id}/ws HTTP/1.1\r\nHost: x\r\nTailscale-User-Login: alice@example.test"
+        connection.sendall(f"GET /editor/{self.task_id}/ws HTTP/1.1\r\nHost: x\r\nCookie: session={self.server.sessions.start('alice@example.test')}"
                            "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n".encode())
         seen = b""
         while b"\r\n\r\n" not in seen:

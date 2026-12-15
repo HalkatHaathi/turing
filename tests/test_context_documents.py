@@ -42,7 +42,8 @@ def make_docx(*paragraphs):
            f"<w:body>{body}</w:body></w:document>")
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("word/document.xml", xml)
+        z.writestr(zipfile.ZipInfo("word/document.xml", (2020, 1, 1, 0, 0, 0)), xml,
+                   compress_type=zipfile.ZIP_DEFLATED)  # same bytes every time
     return out.getvalue()
 
 
@@ -95,7 +96,7 @@ class DocumentTest(unittest.TestCase):
 
     def test_a_document_that_takes_too_long_or_holds_too_much_text_fails(self):
         self.start()
-        context_module.EXTRACT_SECONDS = 0.05
+        context_module.EXTRACT_SECONDS = 0.001  # no process starts that fast
         self.addCleanup(setattr, context_module, "EXTRACT_SECONDS", 60)
         self.assertIn("took more than", self.row(self.add("slow.docx", make_docx("x")))["reason"])
         context_module.EXTRACT_SECONDS = 60
@@ -147,7 +148,7 @@ class DocumentWebTest(unittest.TestCase):
     def test_documents_are_sent_as_base64(self):
         store = Context(self.tmp / "events.db", HashEmbedder(), MemoryIndex())
         service = TaskService(self.tmp / "events.db", Seeing([]), LocalSandbox, self.github, context=store)
-        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda repo: repo == REPO)
+        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda repo, person=None: repo == REPO)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)

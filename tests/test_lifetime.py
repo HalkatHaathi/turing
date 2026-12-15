@@ -86,7 +86,7 @@ class LifetimeTest(unittest.TestCase):
 
         class Slow(LocalSandbox):
             def run(self, command, timeout=120):
-                if command == "slow":
+                if "slow" in command:
                     clock.now += 81 * MINUTE
                 return super().run(command, timeout)
 
@@ -146,7 +146,7 @@ class LifetimeTest(unittest.TestCase):
 
         class Fragile(LocalSandbox):
             def run(self, command, timeout=120):
-                if command == "fall":
+                if "fall" in command:
                     broken.append(True)
                     raise SandboxLost("gone")
                 return super().run(command, timeout)

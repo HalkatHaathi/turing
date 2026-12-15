@@ -78,7 +78,7 @@ class ContextTest(unittest.TestCase):
         return [m for m in self.provider.seen if SUMMARISE not in (m[-1].get("text") or "")][-1]
 
     def test_older_steps_are_summarised_when_the_window_fills(self):
-        service, task_id = self.run_small(1600, *self.steps(), base.say("done"))
+        service, task_id = self.run_small(3200, *self.steps(), base.say("done"))
         self.assertEqual(service.task(task_id)["status"], "no_changes")
         self.assertGreaterEqual(self.provider.summaries, 2)
         last = self.last_asked()
@@ -102,7 +102,7 @@ class ContextTest(unittest.TestCase):
         for share in (0.5, 0.2):
             self.setUp()
             self.provider = Recording((base.NO_TESTS, *self.steps(4), base.say("done")))
-            self.provider.window, self.provider.compact_at = 3000, share
+            self.provider.window, self.provider.compact_at = 6000, share
             TaskService(self.tmp / "events.db", self.provider, LocalSandbox, self.github).submit(
                 str(self.repo), "Greet the world")
             counts.append(self.provider.summaries)

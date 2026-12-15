@@ -16,7 +16,7 @@ const HINT: Record<string, string> = {
 const tone = (s: string) => s === "ready" ? "ok" : s === "failed" ? "bad" : "warn";
 const pct = (n: number, of: number) => of ? `${(n / of * 100).toFixed(1)}%` : "0%";
 
-// What the agent carries in its head for this Task, and what it was told to know. Sizes are estimates: about four characters a token.
+// What the agent carries in its head for this Task, and what it was told to know. The total follows the model's own count; the split between parts is estimated.
 export default function ContextPane() {
   const { task } = useLive();
   const [use, setUse] = useState<ContextUse | null>(null), [items, setItems] = useState<ContextItem[]>([]), [repoItems, setRepoItems] = useState<number | null>(null);

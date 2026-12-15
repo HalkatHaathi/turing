@@ -1,0 +1,14 @@
+# Replace agent.example.com with your domain (its DNS A record must point at this server).
+# Caddy gets and renews the HTTPS certificate by itself; ports 80 and 443 must be open for that.
+agent.example.com {
+	# no response timeout, so Task streams, the editor and the terminal (WebSockets) are never cut off
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+		transport http {
+			response_header_timeout 0
+		}
+	}
+	request_body {
+		max_size 60MB
+	}
+}

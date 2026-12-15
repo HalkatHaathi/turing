@@ -186,7 +186,7 @@ class FindingsWebTest(unittest.TestCase):
             claim="Tickets live in Linear", evidence="connector", reference="linear: ENG-1"), base.say("done")]),
             LocalSandbox, self.github, context=store)
         task_id = service.submit(str(self.repo), "Look", creator=ALICE)
-        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda repo: True)
+        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda repo, person=None: True)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)

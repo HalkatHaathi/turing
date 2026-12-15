@@ -28,7 +28,7 @@ class SessionsApiTest(unittest.TestCase):
     ask = test_web.WebTest.ask
 
     def serve(self, service):
-        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda r: True)
+        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda r, person=None: True)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -61,6 +61,15 @@ class SessionsApiTest(unittest.TestCase):
         self.assertEqual(self.github.pull_requests, [])
         self.assertNotIn("write_file", provider.tools[0])
         self.assertIn("question", provider.systems[0])
+
+    def test_a_question_takes_follow_up_questions(self):
+        provider = SeesTools([base.say("It greets."), base.say("In English.")])
+        service = TaskService(self.tmp / "events.db", provider, LocalSandbox, self.github)
+        task_id = service.submit(str(self.repo), "What does this do?", ask=True)
+        service.follow_up(task_id, "In what language?")
+        task = service.task(task_id)
+        self.assertEqual((task["status"], task["reason"]), ("answered", "In English."))
+        self.assertEqual(self.github.pull_requests, [])
 
     def test_a_schedule_starts_a_task_when_it_is_due_and_not_before(self):
         service = TaskService(self.tmp / "events.db", ScriptedProvider([base.NO_TESTS, base.say("x")] * 3),

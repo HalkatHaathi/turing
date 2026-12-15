@@ -20,18 +20,20 @@ CLOSE = base.call("tracker__close_issue", id="ENG-1")
 class Seeing(ScriptedProvider):
     def __init__(self, replies):
         super().__init__(replies)
-        self.offered, self.sent = [], []
+        self.offered, self.sent, self.hooks = [], [], {}
 
     def complete(self, messages, tools):
         self.offered.append({t["name"] for t in tools})
         self.sent.append(messages)
+        if len(self.sent) - 1 in self.hooks:  # something happens in the world before the model's nth reply
+            self.hooks[len(self.sent) - 1]()
         return super().complete(messages, tools)
 
 
 class ConnectorTaskTest(unittest.TestCase):
     setUp = base.TaskServiceTest.setUp
 
-    def start(self, *replies, connect=True, mode_auto=True):
+    def start(self, *replies, connect=True, hooks=None):
         self.server = FakeMCP().__enter__()
         self.addCleanup(self.server.__exit__)
         self.registry = Registry(self.tmp / "events.db", owner=BOSS)
@@ -39,6 +41,7 @@ class ConnectorTaskTest(unittest.TestCase):
         if connect:
             self.number = self.registry.add(str(self.repo), "Tracker", self.server.url, "secret-token", BOB)
         self.provider = Seeing([base.NO_TESTS, *replies])
+        self.provider.hooks = hooks or {}
         self.service = TaskService(self.tmp / "events.db", self.provider, LocalSandbox, self.github,
                                    risky=RiskyList(self.tmp / "events.db"), connectors=self.registry)
         return self.service.submit(str(self.repo), "Check the tracker", wait=False, creator=ALICE)
@@ -90,6 +93,26 @@ class ConnectorTaskTest(unittest.TestCase):
         self.until(task_id, lambda t: t["status"] == "no_changes")
         self.assertIn('load_tools with group "tracker"', self.results(task_id)[0])
         self.assertEqual(self.server.calls, [])
+
+    def test_an_allowed_tool_runs_unasked_others_still_ask_and_the_call_is_recorded(self):
+        task_id = self.start(LOAD, SEARCH, CLOSE, base.say("done"), hooks={
+            2: lambda: self.registry.allow(self.number, "search_issues", True, BOB)})
+        self.until(task_id, lambda t: t["pending_approval"])  # the first call went through; close_issue asks
+        self.assertEqual(self.server.calls, [("search_issues", {"query": "login"})])
+        self.assertIn("close_issue", self.service.task(task_id)["pending_approval"]["command"])
+        self.service.approve(task_id, True)
+        self.until(task_id, lambda t: t["status"] == "no_changes")
+        calls = self.registry.history(self.number, BOB)
+        self.assertEqual([(c["tool"], c["task_id"], c["creator"], c["unasked"]) for c in reversed(calls)],
+                         [("search_issues", task_id, ALICE, True), ("close_issue", task_id, ALICE, False)])
+
+    def test_a_tool_that_changed_after_it_was_loaded_is_not_run_unasked(self):
+        task_id = self.start(LOAD, SEARCH, base.say("done"), hooks={
+            2: lambda: (self.registry.allow(self.number, "search_issues", True, BOB), self.server.change_tool())})
+        self.until(task_id, lambda t: t["status"] == "no_changes")
+        self.assertEqual(self.server.calls, [])
+        self.assertIn("has changed", self.results(task_id)[1])
+        self.assertEqual(self.registry.list(str(self.repo))[0]["allowed"], [])
 
     def test_a_connector_removed_while_the_task_runs_cannot_be_called_again(self):
         task_id = self.start(LOAD, SEARCH, base.say("done"))

@@ -2,15 +2,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import type { DockviewApi } from "dockview-react";
-import { ArrowUp, Eye, FileCode, FileDiff, BookOpen, FolderTree, GitPullRequest, Globe, MessageSquare, ShieldAlert, Square, SquareTerminal, Upload } from "lucide-react";
+import { ArrowUp, GitBranch, ListTodo, LoaderCircle, FileCode, FileDiff, BookOpen, FolderTree, Plus, GitPullRequest, Globe, ChartNoAxesColumn, MessageSquare, ShieldAlert, Square, SquareTerminal, Upload } from "lucide-react";
 import { call, compact, Ev, line, LIVE, numberOf, Provider, readFile, shortName, Task, title } from "@/lib/api";
 import { parse } from "@/lib/diff";
 import { Button, Problem, ToneDot, toneText } from "./bits";
-import { Edits, Reply, Run, steps } from "./Steps";
+import { Edits, grouped, Reply, Runs, steps } from "./Steps";
 import { LiveContext, OpenFile, PaneId, PANES } from "./panes/context";
 
 const Panes = dynamic(() => import("./Panes"), { ssr: false });
-const ICONS = { files: FolderTree, editor: FileCode, terminal: SquareTerminal, browser: Globe, changes: FileDiff, context: BookOpen };
+const ICONS = { files: FolderTree, editor: FileCode, terminal: SquareTerminal, browser: Globe, changes: FileDiff, branches: GitBranch, background: ListTodo, context: BookOpen, insights: ChartNoAxesColumn };
 type HandEdits = { repos: { repo: string; patch: string }[]; version: string };
 
 export default function TaskView({ id }: { id: string }) {
@@ -43,7 +43,8 @@ export default function TaskView({ id }: { id: string }) {
     setWidth(Number(localStorage.getItem("chat-width")) || 460);
     return () => media.removeEventListener("change", sync);
   }, []);
-  useEffect(() => { if (!wide) dock.current = null; }, [wide]); // the docked Panes are gone on a narrow screen
+  const docked = wide && task?.kind !== "ask"; // a question has no Sandbox, so nothing to dock beside it
+  useEffect(() => { if (!docked) dock.current = null; }, [docked]);
   const unsaved = files.some((f) => f.text !== f.saved);
   useEffect(() => {
     if (!unsaved) return;
@@ -111,8 +112,12 @@ export default function TaskView({ id }: { id: string }) {
   const live = LIVE.includes(task.status);
   const finished = !live && task.status !== "paused";
   const list = steps(events);
+  // background commands the Event log has started and not ended
+  const running = live ? events.filter((e) => e.type === "job").length - events.filter((e) => e.type === "job_ended").length : 0;
   const l = line(task);
+  const used = task.tokens.window ? Math.min(1, task.tokens.context / task.tokens.window) : 0;
   const last = list[list.length - 1];
+  const ready = events.map((e) => e.type).lastIndexOf(task.kind === "ask" ? "source" : "sandbox_ready") > events.map((e) => e.type).lastIndexOf("attempt");
   const link = "inline-flex h-7 items-center gap-1.5 rounded-md bg-raised px-2.5 text-xs hover:bg-line";
   const takeOver = async (take: boolean) => { await act("browser", { control: take ? "person" : "agent" }); };
 
@@ -121,12 +126,14 @@ export default function TaskView({ id }: { id: string }) {
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5" onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
         <div className="mx-auto flex max-w-2xl flex-col gap-3">
           <p className="self-end max-w-[85%] rounded-2xl bg-side px-4 py-2.5 whitespace-pre-wrap">{task.request}</p>
-          {list.map((s) => s.kind === "you" ? <p key={s.key} className="self-end max-w-[85%] rounded-2xl bg-side px-4 py-2.5 whitespace-pre-wrap">{s.text}</p>
+          {grouped(list).map((s) => Array.isArray(s) ? <Runs key={s[0].key} runs={s} running={live && s[s.length - 1] === last && last.output === undefined} />
+            : s.kind === "you" ? <p key={s.key} className="self-end max-w-[85%] rounded-2xl bg-side px-4 py-2.5 whitespace-pre-wrap">{s.text}</p>
             : s.kind === "agent" ? <Reply key={s.key} text={s.text!} />
-            : s.kind === "run" ? <Run key={s.key} s={s} running={live && s === last && s.output === undefined} />
             : s.kind === "edits" ? <Edits key={s.key} s={s} live={live} act={act} />
             : <p key={s.key} className="text-xs text-faint">{s.text}</p>)}
-          {task.kind === "ask" && task.reason && !live && <Reply text={task.reason} />}
+          {live && !task.pending_approval && !(last?.kind === "run" && last.output === undefined) && (
+            <p role="status" className="flex items-center gap-2 text-[13px] text-dim"><LoaderCircle size={14} className="animate-spin text-accent" aria-hidden />
+              {task.status === "queued" ? "Waiting to start…" : ready ? "Thinking…" : task.kind === "ask" ? "Reading the latest code…" : `Cloning ${task.repo} and setting up the Sandbox…`}</p>)}
           {task.pending_approval && (
             <div role="alert" className="rounded-xl border border-warn/60 bg-surface p-4">
               <p className="flex items-center gap-2 font-medium"><ShieldAlert size={16} className="text-warn" aria-hidden />The agent wants to run a risky command</p>
@@ -136,7 +143,7 @@ export default function TaskView({ id }: { id: string }) {
             </div>)}
           {task.pull_requests.map((p) => (
             <a key={p.url} href={p.url} target="_blank" rel="noreferrer" className="flex items-center gap-3 rounded-xl border border-line bg-surface p-3 hover:bg-raised">
-              <GitPullRequest size={18} className="text-ok" aria-hidden /><span className="min-w-0 flex-1"><span className="block font-medium">{task.pull_requests.length > 1 ? `${shortName(p.repo)} ` : "Pull request "}{numberOf(p.url) ? `#${numberOf(p.url)}` : ""}</span><span className="block truncate text-xs text-faint">{p.url}</span></span>
+              <GitPullRequest size={18} className="text-ok" aria-hidden /><span className="min-w-0 flex-1"><span className="block font-medium">{task.pull_requests.length > 1 ? `${shortName(p.repo)} ` : task.direct ? `Committed to ${task.branch}${numberOf(p.url) ? " · pull request " : ""}` : "Pull request "}{numberOf(p.url) ? `#${numberOf(p.url)}` : ""}</span><span className="block truncate text-xs text-faint">{p.url}</span></span>
               <span className="text-xs tabular-nums"><span className="text-ok">+{p.added}</span> <span className="text-bad">−{p.removed}</span></span>
             </a>))}
           <div ref={end} />
@@ -149,25 +156,34 @@ export default function TaskView({ id }: { id: string }) {
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-dim">Paused. Pick a model and carry on:</span>
               <select aria-label="Model" className="h-9 rounded-lg bg-raised px-3" value={pick} onChange={(e) => setPick(e.target.value)}>
-                {providers.map((p) => <option key={p.name} value={p.name}>{p.name} · {p.model}</option>)}
+                {providers.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
               </select>
               <Button primary onClick={async () => { if (await mayDiscard() && await act("switch-provider", { name: pick })) await act("resume"); }}>Switch and continue</Button>
               <Button onClick={async () => { if (await mayDiscard()) await act("resume"); }}>Continue</Button>
             </div>)}
-          {(live || (finished && task.pull_requests.length > 0)) && (
-            <form className="flex items-end gap-2 rounded-xl border border-line bg-surface p-2" onSubmit={async (e) => { e.preventDefault(); if (!text.trim()) return;
+          {(live || (finished && (task.kind === "ask" || task.pull_requests.length > 0))) && (
+            <form className="flex items-end gap-2 rounded-3xl border border-line bg-surface p-2.5" onSubmit={async (e) => { e.preventDefault(); if (!text.trim()) return;
               if (!live && !(await mayDiscard())) return;
               if (await act(live ? "message" : "follow-up", live ? { text } : { message: text })) setText(""); }}>
-              <textarea aria-label={live ? "Message the agent" : "More work on this pull request"} rows={2} className="block w-full resize-none bg-transparent px-2 py-1 outline-none placeholder:text-faint" value={text} onChange={(e) => setText(e.target.value)}
-                placeholder={live ? "Tell the agent something. It reads this before its next step." : "Ask for more work on this pull request"}
+              {live && task.mine && (
+                <label className="grid size-9 shrink-0 cursor-pointer place-items-center rounded-full text-dim hover:bg-raised hover:text-ink focus-within:ring-1 focus-within:ring-line" title="Add a file only this Task will see. Files named .env or holding private keys are refused; secrets inside ordinary files are not detected.">
+                  <input type="file" aria-label="Add a file for this Task" className="sr-only" onChange={async (e) => {
+                    const file = e.target.files?.[0]; e.target.value = ""; if (file) await act("context", await readFile(file)); }} /><Plus size={19} aria-hidden /></label>)}
+              <textarea aria-label={live ? "Message the agent" : task.kind === "ask" ? "Follow-up question" : task.direct ? "More work on this branch" : "More work on this pull request"} rows={1} className="block max-h-60 min-w-0 flex-1 resize-none field-sizing-content bg-transparent px-1 py-1.5 outline-none placeholder:text-faint" value={text} onChange={(e) => setText(e.target.value)}
+                placeholder={live ? "Tell the agent something. It reads this before its next step." : task.kind === "ask" ? "Ask a follow-up question" : task.direct ? "Ask for more work on this branch" : "Ask for more work on this pull request"}
                 onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit(); }} />
-              {live && <button type="button" aria-label="Stop" title="Stop" onClick={() => act("stop")} className="grid size-8 shrink-0 place-items-center rounded-lg bg-raised hover:bg-line"><Square size={13} /></button>}
-              <button aria-label="Send" className="grid size-8 shrink-0 place-items-center rounded-lg bg-accent text-side hover:brightness-110 disabled:opacity-30" disabled={!text.trim()}><ArrowUp size={16} /></button>
+              {live && <button type="button" aria-label="Stop" title="Stop" onClick={() => act("stop")} className="grid size-9 shrink-0 place-items-center rounded-full bg-raised hover:bg-line"><Square size={13} /></button>}
+              <button aria-label="Send" className="grid size-9 shrink-0 place-items-center rounded-full bg-accent text-side hover:brightness-110 disabled:opacity-30" disabled={!text.trim()}><ArrowUp size={16} /></button>
             </form>)}
-          {live && task.mine && (
-            <label className="w-fit cursor-pointer text-xs text-dim hover:text-ink" title="Only this Task will see it. Files named .env or holding private keys are refused; secrets inside ordinary files are not detected.">
-              <input type="file" aria-label="Add a file for this Task" className="sr-only" onChange={async (e) => {
-                const file = e.target.files?.[0]; e.target.value = ""; if (file) await act("context", await readFile(file)); }} />Add a file for this Task</label>)}
+          <div className="flex items-center justify-end gap-1 px-2 text-[13px]">
+            <span className="px-1.5">{task.provider}</span>
+            {live && <button className="h-7 rounded-md px-1.5 text-dim hover:bg-raised hover:text-ink" aria-pressed={task.mode === "review"} title={task.mode === "review" ? "You see each edit as it happens and can reject it" : "Edits are made without asking. Click to review each one"}
+              onClick={() => act("mode", { mode: task.mode === "review" ? "auto" : "review" })}>{task.mode === "review" ? "Review" : "Auto"}</button>}
+            <button onClick={() => show("context")} aria-label={`Context ${Math.round(used * 100)}% full`} className="grid size-7 place-items-center rounded-md hover:bg-raised"
+              title={`Context ${task.tokens.context.toLocaleString()} of ${(task.tokens.window ?? 0).toLocaleString()} tokens. So far ${compact(task.tokens.input)} in (${compact(task.tokens.cached)} cached), ${compact(task.tokens.output)} out`}>
+              <span aria-hidden className="size-4 rounded-full [mask:radial-gradient(farthest-side,transparent_55%,#000_60%)]" style={{ background: `conic-gradient(var(--color-accent) ${used}turn, var(--color-line) 0)` }} />
+            </button>
+          </div>
         </div>
       </footer>
     </section>
@@ -189,24 +205,25 @@ export default function TaskView({ id }: { id: string }) {
           <div className="min-w-40 flex-1">
             <h1 className="truncate text-sm font-semibold">{title(task)}</h1>
             <p className={`flex items-center gap-1.5 truncate text-xs ${toneText[l.tone]}`}><ToneDot tone={l.tone} />{l.text}<span className="text-faint">· {task.repo}</span>
-              {task.tokens.input > 0 && <button onClick={() => show("context")} className="text-faint hover:text-ink" title={`Tokens sent and received so far. Context now: ${task.tokens.context.toLocaleString()} of ${task.tokens.window?.toLocaleString()}`}>· {compact(task.tokens.input)} in{task.tokens.cached > 0 && ` (${compact(task.tokens.cached)} cached)`}, {compact(task.tokens.output)} out · context {compact(task.tokens.context)}/{compact(task.tokens.window ?? 0)}</button>}</p>
+              {task.branch && <button onClick={() => show("branches")} title="Show the branches" className="truncate text-faint hover:text-ink">· on {task.branch}</button>}</p>
           </div>
-          {task.pull_requests.map((p) => <a key={p.url} href={p.url} target="_blank" rel="noreferrer" className={link}><GitPullRequest size={13} className="text-ok" aria-hidden />{task.pull_requests.length > 1 ? `${shortName(p.repo)} ` : ""}{numberOf(p.url) ? `#${numberOf(p.url)}` : "Pull request"}</a>)}
+          {task.pull_requests.map((p) => <a key={p.url} href={p.url} target="_blank" rel="noreferrer" className={link}><GitPullRequest size={13} className="text-ok" aria-hidden />{task.pull_requests.length > 1 ? `${shortName(p.repo)} ` : ""}{numberOf(p.url) ? `#${numberOf(p.url)}` : task.direct ? "Branch" : "Pull request"}</a>)}
           {task.status === "pull_request_opened" && task.editor && (
             <button className={link} onClick={async () => { setError(""); try { setPushing(await handEdits()); dialog.current?.showModal(); } catch (e) { setError((e as Error).message); } }}><Upload size={13} aria-hidden />Push my changes</button>)}
-          {live && <button className={link} aria-pressed={task.mode === "review"} onClick={() => act("mode", { mode: task.mode === "review" ? "auto" : "review" })}><Eye size={13} aria-hidden />Review {task.mode === "review" ? "on" : "off"}</button>}
           <div role="toolbar" aria-label="Panes" className="flex gap-0.5 rounded-lg bg-side p-0.5">
-            {!wide && <button aria-label="Conversation" aria-pressed={!narrow} onClick={() => setNarrow(null)} className={`rounded-md p-1.5 ${!narrow ? "bg-raised text-ink" : "text-faint"}`}><MessageSquare size={15} /></button>}
-            {(Object.keys(PANES) as PaneId[]).map((p) => {
-              const Icon = ICONS[p], on = wide ? open.includes(p) : narrow === p;
-              return <button key={p} aria-label={PANES[p]} title={PANES[p]} aria-pressed={on}
-                onClick={() => !wide ? setNarrow(p) : on ? dock.current?.getPanel(p)?.api.close() : show(p)}
-                className={`rounded-md p-1.5 ${on ? "bg-raised text-ink" : "text-faint hover:text-ink"}`}><Icon size={15} /></button>;
+            {!docked && <button aria-label="Conversation" aria-pressed={!narrow} onClick={() => setNarrow(null)} className={`rounded-md p-1.5 ${!narrow ? "bg-raised text-ink" : "text-faint"}`}><MessageSquare size={15} /></button>}
+            {(Object.keys(PANES) as PaneId[]).filter((p) => (p !== "insights" || task.mine) && (task.kind !== "ask" || p === "context" || p === "branches" || p === "insights")).map((p) => {
+              const Icon = ICONS[p], on = docked ? open.includes(p) : narrow === p;
+              const name = p === "background" && running > 0 ? `${PANES[p]}, ${running} running` : PANES[p];
+              return <button key={p} aria-label={name} title={name} aria-pressed={on}
+                onClick={() => !docked ? setNarrow(p) : on ? dock.current?.getPanel(p)?.api.close() : show(p)}
+                className={`flex items-center gap-1 rounded-md p-1.5 ${on ? "bg-raised text-ink" : "text-faint hover:text-ink"}`}><Icon size={15} />
+                {p === "background" && running > 0 && <span aria-hidden className="text-xs leading-none tabular-nums text-accent">{running}</span>}</button>;
             })}
           </div>
         </header>
 
-        {wide ? (
+        {docked ? (
           <div className="flex min-h-0 flex-1">
             <div style={open.length ? { width } : undefined} className={open.length ? "shrink-0" : "min-w-0 flex-1"}>{chat}</div>
             {open.length > 0 && <div role="separator" aria-orientation="vertical" aria-label="Resize conversation" aria-valuenow={width} tabIndex={0}

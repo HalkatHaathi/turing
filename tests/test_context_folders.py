@@ -195,7 +195,7 @@ class FolderWebTest(unittest.TestCase):
     def test_routes_check_identity_and_report_what_was_skipped(self):
         store = Context(self.tmp / "events.db", HashEmbedder(), MemoryIndex(), owner=BOSS)
         service = TaskService(self.tmp / "events.db", Seeing([]), LocalSandbox, self.github, context=store)
-        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda repo: repo == REPO)
+        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda repo, person=None: repo == REPO)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)

@@ -30,11 +30,7 @@ With a real model instead of a script, copy `.env.example` to `.env`, add your k
 
 ## GitHub
 
-For real pull requests, register a GitHub App with the repository permissions **Contents: read and write** and **Pull requests: read and write** (no webhook), generate a private key, and install the App on the repositories it may work on. Put the App ID and the key's path (relative to `.env`) in `.env`, keep the key out of git, and name the repository as `owner/name`:
-
-```bash
-.venv/bin/python -m cloud_agent owner/name "Fix the typo in the README"
-```
+Real pull requests are made with the token of the person who started the Task: signing in with GitHub (below) leaves it on the Host, encrypted with the master key beside the database (`<db>.tokens`), and each sign-in replaces it. It is never listed, logged or given to a Sandbox, and pull requests are authored by that person. A repository can be used only if that person's own token can read it, and the picker lists the repositories they own, collaborate on or reach through an organisation. If GitHub stops accepting a token, the Task pauses as "reconnect GitHub": sign in again, then continue it. Local directories (`python -m cloud_agent /path/to/repo "…"`) need no GitHub at all; a command-line Task on a GitHub repository has no signed-in person, so it cannot run.
 
 The Host clones and pushes with a short-lived token limited to that one repository. Neither the token nor the key enters the Sandbox. If pushing or opening the pull request fails, the work is saved and can be opened as a draft. The agent pushes to its own `agent/<task>` branch and never merges. The App's write permission would allow more, so protect your default branch with a ruleset. GitHub Actions may run on a pushed branch, with the repository's secrets, before anyone has reviewed the code: check your workflows' triggers. Git LFS is not supported: a new file matching an LFS pattern is committed as a plain file.
 
@@ -60,12 +56,36 @@ Running the command with no arguments only finishes interrupted Tasks. One proce
 
 ## Web app
 
-```bash
-.venv/bin/python -m cloud_agent --web 8080
-tailscale serve --bg 8080
+People sign in with their own GitHub account. Register a **GitHub OAuth App** (GitHub → Settings → Developer settings → OAuth Apps → New), with the callback `http://localhost:8080/auth/callback` (for a server, your real address plus `/auth/callback`), and put its id and secret in `.env`:
+
+```
+GITHUB_CLIENT_ID=...
+GITHUB_CLIENT_SECRET=...
+PUBLIC_URL=http://localhost:8080
+BOOTSTRAP_EMAILS=you@example.com
 ```
 
-The app listens on this machine only; `tailscale serve` puts it on your tailnet and adds the `Tailscale-User-Login` header, which is the only identity there is (no app password). To try it on this machine without Tailscale, add `--dev-user NAME` (everyone is then that person: never use it with `tailscale serve`). Never expose the port any other way: anyone who can reach it directly could claim to be anyone. Teammates open the page, submit `owner/name` plus a request, and watch the steps; anyone on the tailnet may watch any Task, but only its creator can continue it or send a follow-up. Only GitHub repositories can be submitted there (a path on this machine could be read out through the Sandbox).
+`BOOTSTRAP_EMAILS` (comma separated) are the people who may sign in before anyone has invited them: use the email on your GitHub account. Everyone else needs an **Invite**: on the Invites page a Teammate adds the email of someone's GitHub account, and that person can then sign in the first time (no email is sent: tell them the address). An Invite also lets that person **watch** all of the inviter's Tasks, but not steer them, open their Sandboxes or pass the Invite on, and it works one way only. Removing an Invite ends the watching and nothing else: a person who has signed in stays a Teammate. A person nobody invited sees no trace of a Task (it answers "not found"). People and Invites are kept in `<db>.people`.
+
+`ADMIN_EMAILS` (comma separated, the email on a GitHub account) names the Admins, who alone see **Host insights** (counts, health of what the Host depends on, and an estimate of spend, with a CSV export of daily figures). It is separate from `BOOTSTRAP_EMAILS`: being let in first does not make someone an Admin. A Task's own figures are seen only by its Owner.
+
+**Alerts** go to Slack. `SLACK_ADMIN_WEBHOOK` is the Host's own incoming webhook, for the Admin's rules (an integration failing, slow Providers, storage filling, and so on), whose levels and windows the Admin edits on the Host insights page. Each Owner may add their own webhook in Settings (kept encrypted, with a test button) and choose which events about their own Tasks to hear of. A rule speaks after two bad checks in a row, once more when it recovers, and then keeps quiet for an hour unless things get worse. A message holds a kind, numbers and a link, never a Task's words, a repository or an email. On Monday from 8 in the morning the Admin's webhook also gets a weekly digest (Tasks, pull request outcomes, estimated spend per Task and per merged pull request, active Teammates, the integration that failed most); with no webhook set, none is sent.
+
+**OTLP export** is off unless `OTLP_ENDPOINT` is set (an OpenTelemetry collector or vendor over HTTP; `OTLP_HEADERS` holds its credentials as `name=value` pairs). Every minute it sends the counters of the whole minutes since the last send, as delta sums of calls, seconds and amounts by integration, operation, target, outcome and error kind. It holds no Teammate and no content, because the store holds none.
+
+**Failure log**: why things failed, kept 30 days on the Host. An error message is cleaned by a local filter (tokens, emails, paths, addresses, repository names) and then checked by a short call to the Provider of the person it happened to (or an Admin's, for Host-wide failures); if the check cannot run, only the kind of error is kept. An Owner sees the failures of their own Tasks in the Task's insights; an Admin sees all of them, without Task links, on Host insights. Grafana receives the structured fields as logs, never the message. See ADR 0017.
+
+```bash
+.venv/bin/python -m cloud_agent --web 8080
+```
+
+To try the app on this machine with no GitHub at all, add `--dev-login`: the sign-in page then offers made-up people (barnamoy, alice, jim), and only barnamoy may enter before being invited (so you can try invites: sign in as barnamoy, invite `alice@example.test`, sign in as alice; jim is refused). It refuses to run anywhere but this machine, because it lets anyone be anybody.
+
+The app listens on this machine only; put HTTPS in front of it (see Deploy below) and never expose the port any other way. A sign-in lasts 30 days or until the person signs out; sessions are kept in `<db>.sessions` (only a hash of each is stored). Only a Task's creator can continue it or send a follow-up. Connectors, Findings and Context items belong to a repository and are usable by anyone whose own GitHub token can read it.
+
+## Deploy
+
+From "I have a server and a domain" to "I can sign in": follow [deploy/CHECKLIST.md](deploy/CHECKLIST.md). In short, one EC2 instance with Docker, [deploy/Caddyfile](deploy/Caddyfile) for HTTPS in front of the app on `127.0.0.1:8080`, [deploy/cloud-agent.service](deploy/cloud-agent.service) to keep it running, a GitHub OAuth App whose callback is `https://<domain>/auth/callback`, and `--db /data/agent.db` so that everything the Host keeps (database, keys, sessions, Repository copies, the Context index) sits beside it on one EBS volume you snapshot. `PUBLIC_URL` sets the sign-in callback, secure cookies and the OAuth return address for Connectors. The server's own public IPv4 address (read from EC2's metadata, or `HOST_PUBLIC_IP`) is blocked for Sandboxes along with the private ranges.
 
 The page is a Next.js + Tailwind app in `web/`, built to plain files in `cloud_agent/static/` (committed, so running needs only Python). After changing `web/`, run `cd web && npm run build`; for live editing, run the Python server on 8080 and `npm run dev` in `web/` (port 3000, proxies `/api`). Because Next.js puts small inline scripts in the page, the Content-Security-Policy allows inline scripts and styles from this origin; everything shown from the API is rendered as text, except the agent's replies, which are rendered as Markdown with raw HTML left as text.
 
@@ -77,7 +97,9 @@ Tick *Review edits* when starting a Task (or switch it on and off while the Task
 
 ## Panes: files, editor, terminal
 
-A Task's page has **Panes** (Files, Editor, Terminal, Browser, Changes) that can be opened, dragged above, below or beside each other, resized and closed; the layout is remembered in your browser. All but Changes work in the Task's Sandbox and are for the Task's creator only.
+A Task's page has **Panes** (Files, Editor, Terminal, Browser, Changes, Background) that can be opened, dragged above, below or beside each other, resized and closed; the layout is remembered in your browser. All but Changes and Background work in the Task's Sandbox and are for the Task's creator only.
+
+**Background commands**: a command of the agent's that is still running after 30 seconds, or when you send a message, carries on in the background while the agent goes on. It can check on it, wait for it or stop it, and is told when it ends. The Background pane lists these with their status and output; the Task's creator can stop one. Any still running when the work ends are stopped.
 
 - **Files and Editor**: a file tree and a code editor (⌘S saves). Saving is refused if the file changed since you opened it. Files over 400,000 characters and binary files are not shown.
 - **Terminal**: a shell in the Sandbox. The Host runs it with `docker exec` and carries it over a WebSocket that only the app's own page may open; no port is published for it.
@@ -105,7 +127,7 @@ A command that may destroy data or delete files that existed before the Task (`r
 
 ## Queue
 
-Up to 3 Tasks work at once; the rest wait with the status `queued` and start as others end. Change the number with `--tasks-at-once N` (each Sandbox is heavy: 3 suits an 8 GB Mac with room to spare). `TaskService.submit(..., wait=False)` returns at once; the default waits for the Task to end.
+Up to 3 Tasks work at once, and separately up to 3 questions; the rest wait with the status `queued` and start as others end. Change the number with `--tasks-at-once N` (each Sandbox is heavy: 3 suits an 8 GB Mac with room to spare). `TaskService.submit(..., wait=False)` returns at once; the default waits for the Task to end.
 
 ## Time limits and follow-ups
 
@@ -141,7 +163,7 @@ Sandboxes see none of the Host's files, reach the internet, and cannot reach the
 
 ## Several repositories
 
-A Task has a primary repository and up to four attached ones, all of one owner and all writable. Each is cloned into its own folder of the Sandbox (a lone repository stays at the root), has its own tests, baseline and test report, and gets its own pull request if it changed. Pull requests open as soon as their repository is ready; one that GitHub refuses for a reason the code can fix goes back to the agent (five rounds per repository, then `unfinished`), and one no code change can fix (auth, no App installation) pauses the Task. With two or more, each description lists the others.
+A Task has a primary repository and up to four attached ones, all of one owner and all writable. Each is cloned into its own folder of the Sandbox (a lone repository stays at the root), has its own tests, baseline and test report, and gets its own pull request if it changed. Pull requests open as soon as their repository is ready; one that GitHub refuses for a reason the code can fix goes back to the agent (five rounds per repository, then `unfinished`), and one no code change can fix (GitHub refusing the person's token) pauses the Task. With two or more, each description lists the others.
 
 Work always starts from the newest code. A follow-up on an open pull request continues its branch; on a merged one it starts from the latest default branch on a new branch (`agent/<task>-2`); on a closed one it does the same with the closed pull request's changes applied on top. Comments on the pull request (conversation, review, commit) are read for open and closed ones and given to the agent as quoted text, never as instructions: in a private repository everyone's except bots', in a public one only owners', members' and collaborators'. Before a pull request is made, the repository's head is compared with the commit the work started from; if it moved, the attempt starts again from the new head, and changes that no longer apply are dropped and redone by the agent. Not tried against real GitHub: the comment and pull request state calls.
 
@@ -151,8 +173,9 @@ The web app is a dark interface in the style of the Claude Code desktop app: a s
 
 - **Home**: the composer (request, repository, model, review edits) and a *Get started* checklist worked out from what exists.
 - **Task**: the conversation, with the agent's replies as Markdown and each step as a line that expands; beside it the Panes described above. Changes shows a diff per file (*Mark as viewed*). On a narrow screen one of them is shown at a time. The web app is built with `cd web && npm run build`.
-- **Ask**: a question about a repository. The agent may read and run commands but gets no tool that writes, and whatever it changes is thrown away: the Task ends `answered`, with no pull request.
+- **Branches** (a pane of a Task): the commit graph of every branch on GitHub (up to 60), whoever made it, marking the one this Task works on. The composer lists the repositories the signed-in person's token reaches (`/api/repos?q=` filters by name) and the primary one's pushed branches (a typed field if GitHub cannot be asked). *From branch* starts a Task on a pushed branch, anyone's. Its work then either arrives as a pull request into that branch (the default) or, if you choose *commit to the branch*, as commits on the branch itself: never forced, never the default branch, redone on top if someone pushes meanwhile. To build on another Task, pick its `agent/…` branch.
+- **Ask**: a question about a repository, answered from the latest default branch without a Sandbox (ADR 0013). The agent can only list, search and read files, so nothing is run or changed; the answer's conversation names the commit it read, and takes follow-up questions. Questions have their own queue and do not wait behind coding Tasks. The Host keeps one bare copy of each GitHub repository in `<db>.repos/`, shared with coding Tasks, which fetches only what is new; delete the folder to free the space.
 - **Review**: the pull requests the agent opened, grouped, with lines added and removed; paste any pull request URL to open it.
 - **Automations**: a request that starts a Task every hour, day or week as you. Schedules are checked every 30 seconds while the server runs with `keep` (the web app); one missed while it was down runs once when it comes back, not once per missed period.
 
-Not built, because nothing stands behind them here: Wiki, onboarding, organizations, login (Tailscale is the login), voice prompts.
+Not built, because nothing stands behind them here: Wiki, onboarding, organizations, accounts beyond a GitHub sign-in, voice prompts.

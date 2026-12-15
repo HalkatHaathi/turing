@@ -72,7 +72,7 @@ class RecoveryTest(unittest.TestCase):
 
     def test_an_interrupted_command_is_reported_and_not_run_again(self):
         marker = self.tmp / "marker"
-        dangerous = call("run_command", command=f"echo ran >> {marker}; kill -9 $PPID")
+        dangerous = call("run_command", command=f"echo ran >> {marker}; kill -9 $(cat {self.db}.pid)")
         dangerous["tool_calls"].append({"id": "next", "name": "run_command",
                                         "input": {"command": f"echo next >> {marker}"}})
         self.kill_host(NO_TESTS, dangerous)
@@ -255,7 +255,7 @@ class RecoveryTest(unittest.TestCase):
 
         class Fragile(LocalSandbox):
             def run(self, command, timeout=120):
-                if command == "fall" and len(made) == 1:
+                if "fall" in command and len(made) == 1:
                     raise SandboxLost("the Sandbox is gone")
                 return super().run(command, timeout)
 

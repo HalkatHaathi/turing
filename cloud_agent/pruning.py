@@ -15,6 +15,8 @@ KEEP_REPLIES = 3
 KEEP_IMAGES = 3
 # a request may carry only so many pictures
 MAX_IMAGES = 20
+# a picture's weight in characters: about 1,500 tokens at loop.CHARS_PER_TOKEN
+IMAGE = 3_000
 
 
 def _results(events):
@@ -126,7 +128,7 @@ def due(events, enough):
             outdated += len(event["output"])
         if index < images_before and event.get("image") and "image" not in gone.get(index, {}):
             pictures += 1
-    if outdated + pictures * 6000 <= enough and pictures <= MAX_IMAGES - KEEP_IMAGES:
+    if outdated + pictures * IMAGE <= enough and pictures <= MAX_IMAGES - KEEP_IMAGES:
         return None
     return {"upto": len(events), "compact": False, "images_before": images_before, "refs": {}}
 

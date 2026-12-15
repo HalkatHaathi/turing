@@ -1,7 +1,10 @@
 """The real GitHub: everything that needs a credential happens here, on the Host."""
 import base64
+import copy
 import json
 import os
+import threading
+import pathlib
 import re
 import subprocess
 import tempfile
@@ -9,8 +12,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
+from . import insights, reading
+from .loop import NeedsPerson
 from .provider import _NoRedirect
 
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/(?!\.\.?$)[A-Za-z0-9_.-]+")
@@ -19,49 +24,165 @@ TIMEOUT = 600
 MAX_BODY = 60000  # GitHub refuses bodies over 65536 characters
 
 
+def _number(pr):
+    return pr.get("number") or int(re.search(r"/pull/(\d+)", pr["html_url"]).group(1))
+
+
 class _Refused(RuntimeError):
     def __init__(self, status, message):
         super().__init__(f"GitHub answered {status}: {message}")
         self.status = status
 
 
-class GitHubApp:
-    def __init__(self, app_id, key_path, api_url="https://api.github.com", git_url="https://github.com"):
-        if not os.path.isfile(key_path):
-            raise ValueError(f"no GitHub App private key at {key_path}")
-        self.app_id, self.key_path = str(app_id), str(key_path)
+class Reconnect(NeedsPerson):
+    """GitHub no longer accepts this person's token (or the Host has none): signing in again fixes it."""
+
+
+class GitHub:
+    """GitHub as one person: every call uses the token that person's sign-in left (see `as_`)."""
+
+    def __init__(self, tokens, api_url="https://api.github.com", git_url="https://github.com", copies=None):
+        self.tokens, self.login = tokens, None
         self.api_url, self.git_url = api_url.rstrip("/"), git_url.rstrip("/")
         self.opener = urllib.request.build_opener(_NoRedirect)
+        # where the Repository copies live: one bare repository each, holding no credential
+        self.copies = os.path.abspath(copies) if copies else tempfile.mkdtemp(prefix="cloud-agent-repos-")
+        self._locks, self._locking, self._seen = {}, threading.Lock(), {}
 
-    def missing_installations(self, repos):
-        """Those of the repositories that the App is not installed on."""
-        jwt = self._jwt()
-        missing = []
-        for repo in repos:
-            if not _REPO.fullmatch(repo):
-                raise ValueError(f"name the repository as owner/name, not {repo!r}")
-            try:
-                self._api("GET", f"/repos/{repo}/installation", jwt)
-            except _Refused as refused:
-                if refused.status != 404:
-                    raise
-                missing.append(repo)
-        return missing
+    def as_(self, login):
+        """The same Host's GitHub, acting as this person: copies and locks are shared, the token is theirs."""
+        view = copy.copy(self)
+        view.login = login
+        return view
+
+    def copy(self, repo):
+        """{path, commit, branch, stale} of the Host's copy of the default branch, brought up to date.
+
+        When GitHub cannot be reached, what the copy already holds is returned, with stale saying how old it is."""
+        token = self._token(repo)
+        try:
+            # the copy is shared, so each person's own token must be able to read the repository first
+            self._api("GET", f"/repos/{repo}", token)
+            return self._sync(repo, token)
+        except (OSError, RuntimeError) as error:
+            path = self._path(repo)
+            head = os.path.join(path, "HEAD")
+            if isinstance(error, _Refused) and error.status < 500 or not os.path.isfile(head):
+                raise
+            branch = self._local(path, "symbolic-ref", "--short", "HEAD")
+            return {"path": path, "branch": branch, "commit": self._local(path, "rev-parse", f"refs/heads/{branch}"),
+                    "stale": time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(head)))}
+
+    def repositories(self, query=""):
+        """The full names of the repositories this person owns, collaborates on or reaches through an organisation."""
+        found = self._pages("/user/repos?affiliation=owner,collaborator,organization_member&sort=updated",
+                            self._token())
+        names = [r["full_name"] for r in found if query.lower() in r["full_name"].lower()]
+        return sorted(names, key=str.lower)
+
+    def readable(self, repo):
+        """Whether this person's token can read the repository (remembered for a minute)."""
+        if not _REPO.fullmatch(repo):
+            return False
+        key = (self.login, repo.lower())
+        if self._seen.get(key, 0) > time.time():
+            return True
+        try:
+            self._api("GET", f"/repos/{repo}", self._token())
+        except (_Refused, Reconnect):
+            return False
+        self._seen[key] = time.time() + 60
+        return True
+
+    def unreachable(self, repos):
+        """Those of the repositories this person's token cannot read."""
+        self._token()  # a person with no token is told to sign in, not that every repository is unreadable
+        return [repo for repo in repos if not self.readable(repo)]
+
+    def branches(self, repo):
+        """{default, branches}: what is pushed to GitHub now, without the default one, which needs no choosing."""
+        token = self._token(repo)
+        default = self._api("GET", f"/repos/{repo}", token)["default_branch"]
+        names = [b["name"] for b in self._pages(f"/repos/{repo}/branches", token)]
+        return {"default": default, "branches": sorted((n for n in names if n != default), key=str.lower)}
+
+    def _pages(self, path, credential, key=None):
+        found = []
+        for page in range(1, 11):  # shortcut: the first 1,000; a longer list wants a search box that asks GitHub
+            answer = self._api("GET", f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}", credential)
+            answer = answer[key] if key else answer
+            found += answer
+            if len(answer) < 100:
+                break
+        return found
+
+    def graph(self, repo, branches):
+        """{default, lines} for the branches on GitHub, whoever made them."""
+        token = self._token(repo)
+        found = self._sync(repo, token)
+        path, url = found["path"], f"{self.git_url}/{repo}.git"
+        there = [line.split("\t")[1].removeprefix("refs/heads/")
+                 for line in self._git(token, None, "ls-remote", "--heads", "--", url).splitlines()]
+        # shortcut: 60 branches, those that matter to this Task first; a busier repository wants a way to choose
+        first = [found["branch"], *branches]
+        shown = sorted(there, key=lambda n: (n not in first, not n.startswith("agent/"), n.lower()))[:60]
+        # shortcut: 100 commits a branch, so one that left the default branch longer ago looks unconnected
+        self._git(token, path, "fetch", "-q", "--depth", "100", "--", url,
+                  *[f"+refs/heads/{n}:refs/heads/{n}" for n in shown])
+        return {"default": found["branch"], "lines": reading.graph(path, [f"refs/heads/{n}" for n in shown])}
+
+    def _path(self, repo):
+        if not _REPO.fullmatch(repo):
+            raise ValueError(f"name the repository as owner/name, not {repo!r}")
+        return os.path.join(self.copies, f"{repo}.git")
+
+    def _local(self, path, *args):
+        return self._git("", path, *args)
+
+    def _sync(self, repo, token, branch=None):
+        """Fetch into the copy whatever is new on the branch (the default one if none is named)."""
+        path, url = self._path(repo), f"{self.git_url}/{repo}.git"
+        with self._locking:
+            lock = self._locks.setdefault(repo.lower(), threading.Lock())
+        with lock:
+            if not os.path.isdir(path):
+                os.makedirs(path, mode=0o700)
+                self._local(path, "init", "-q", "--bare")
+            wanted = f"refs/heads/{branch}" if branch else "HEAD"
+            listed = self._git(token, None, "ls-remote", "--symref", "--", url, wanted)
+            commit = re.search(rf"^([0-9a-f]{{40,}})\t{re.escape(wanted)}$", listed, re.M)
+            if not commit:
+                raise RuntimeError(f"{repo} has no {branch or 'default branch'}")
+            commit = commit.group(1)
+            name = branch or re.search(r"^ref: refs/heads/(\S+)\tHEAD$", listed, re.M).group(1)
+            # shortcut: 100 commits, as a large repository's whole history outlasts TIMEOUT; a pull request
+            # branch longer than that, or an agent needing older history, wants a deeper copy
+            have = subprocess.run(["git", "-C", path, "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True)
+            if have.returncode:
+                self._git(token, path, "fetch", "-q", "--depth", "100", "--", url, f"refs/heads/{name}")
+            self._local(path, "update-ref", f"refs/heads/{name}", commit)
+            if not branch:
+                self._local(path, "symbolic-ref", "HEAD", f"refs/heads/{name}")
+            os.utime(os.path.join(path, "HEAD"))  # when GitHub was last heard from
+        return {"path": path, "commit": commit, "branch": name, "stale": None}
 
     @contextmanager
-    def checkout(self, repo, branch=None):
+    def checkout(self, repo, branch=None, base=None):
         """A clone of the default branch, or of a pull request's branch, holding no credential."""
         token = self._token(repo)
         if branch and not self._open_pull_request_for(repo, branch, token):
             raise ValueError(f"the pull request for {branch} is no longer open")
+        found = self._sync(repo, token, branch or base)
         with tempfile.TemporaryDirectory() as tmp:
-            self._clone(repo, token, tmp, *(["--branch", branch] if branch else []))
+            # from the copy, so only what is new crossed the network
+            self._local(None, "clone", "-q", "--branch", found["branch"], "--", pathlib.Path(found["path"]).as_uri(), tmp)
+            self._local(tmp, "remote", "set-url", "origin", f"{self.git_url}/{repo}.git")
             yield tmp
 
-    def open_pull_request(self, repo, branch, commit, title, body, patch, draft=False):
+    def open_pull_request(self, repo, branch, commit, title, body, patch, draft=False, base=None):
         """Apply the patch to the commit the work started from, push it as a branch and open a pull request."""
         token = self._token(repo)
-        base = self._api("GET", f"/repos/{repo}", token)["default_branch"]
+        base = base or self._api("GET", f"/repos/{repo}", token)["default_branch"]
         with self._commit(repo, token, commit, title, patch) as (clone, new):
             # forced, since an earlier attempt may have left this Task's own branch behind
             self._git(token, clone, "push", "-q", "--force", "origin", f"{new}:refs/heads/{branch}")
@@ -80,23 +201,20 @@ class GitHubApp:
             request.update(draft=False, title=f"[Draft] {title}")
             return self._api("POST", f"/repos/{repo}/pulls", token, request)["html_url"]
 
-    def head(self, repo):
-        """The commit the default branch is at now."""
+    def head(self, repo, branch=None):
+        """The commit the default branch, or the named one, is at now."""
         token = self._token(repo)
-        default = self._api("GET", f"/repos/{repo}", token)["default_branch"]
-        return self._api("GET", f"/repos/{repo}/branches/{urllib.parse.quote(default, safe='')}", token)["commit"]["sha"]
+        name = branch or self._api("GET", f"/repos/{repo}", token)["default_branch"]
+        return self._api("GET", f"/repos/{repo}/branches/{urllib.parse.quote(name, safe='')}", token)["commit"]["sha"]
 
     def pull_request_info(self, repo, branch):
         """{state, private, comments} of the pull request for a branch: state is open, merged, closed or None."""
         token = self._token(repo)
         private = bool(self._api("GET", f"/repos/{repo}", token).get("private"))
-        head = urllib.parse.quote(f"{repo.split('/')[0]}:{branch}", safe="")
-        found = self._api("GET", f"/repos/{repo}/pulls?head={head}&state=all", token)
-        if not found:
+        pr, state = self._find_pull_request(repo, branch, token)
+        if not pr:
             return {"state": None, "private": private, "comments": []}
-        pr = next((p for p in found if p.get("state", "open") == "open"), found[0])
-        state = "open" if pr.get("state", "open") == "open" else "merged" if pr.get("merged_at") else "closed"
-        number = pr.get("number") or int(re.search(r"/pull/(\d+)", pr["html_url"]).group(1))
+        number = _number(pr)
         comments = []
 
         def read(kind, path):
@@ -121,6 +239,26 @@ class GitHubApp:
             pass
         return {"state": state, "private": private, "comments": comments}
 
+    def pull_request_state(self, repo, branch):
+        """{state, human_commits} of the pull request for a branch: state is open, merged, closed or None, and
+        human_commits counts, once it has ended, the commits on it that the agent did not make."""
+        token = self._token(repo)
+        pr, state = self._find_pull_request(repo, branch, token)
+        if state not in ("merged", "closed"):
+            return {"state": state, "human_commits": 0}
+        commits = self._api("GET", f"/repos/{repo}/pulls/{_number(pr)}/commits?per_page=100", token)
+        return {"state": state, "human_commits": sum(
+            ((c.get("commit") or {}).get("author") or {}).get("email") != AUTHOR[1] for c in commits)}
+
+    def _find_pull_request(self, repo, branch, token):
+        """(the pull request of a branch, its state), or (None, None)."""
+        head = urllib.parse.quote(f"{repo.split('/')[0]}:{branch}", safe="")
+        found = self._api("GET", f"/repos/{repo}/pulls?head={head}&state=all", token)
+        if not found:
+            return None, None
+        pr = next((p for p in found if p.get("state", "open") == "open"), found[0])
+        return pr, "open" if pr.get("state", "open") == "open" else "merged" if pr.get("merged_at") else "closed"
+
     def relate(self, repo, url, others):
         """List the other pull requests of one Task in this one's description, replacing an earlier list."""
         token = self._token(repo)
@@ -136,16 +274,26 @@ class GitHubApp:
         url = self._open_pull_request_for(repo, branch, token)
         if not url:
             raise RuntimeError(f"the pull request for {branch} is no longer open")
+        self._add(repo, token, branch, commit, message, patch)
+        return url
+
+    def commit_to(self, repo, branch, commit, message, patch):
+        """The same onto a branch the person chose, with or without a pull request of its own."""
+        token = self._token(repo)
+        self._add(repo, token, branch, commit, message, patch)
+        return (self._open_pull_request_for(repo, branch, token)
+                or f"{self.git_url}/{repo}/tree/{urllib.parse.quote(branch)}")
+
+    def _add(self, repo, token, branch, commit, message, patch):
         with self._commit(repo, token, commit, message, patch) as (clone, new):
             tip = self._git(token, clone, "rev-parse", f"origin/{branch}")
             if tip != commit:
                 same = self._git(token, clone, "rev-parse", f"{tip}^", f"{tip}^{{tree}}")
                 if same == self._git(token, clone, "rev-parse", f"{new}^", f"{new}^{{tree}}"):
-                    return url  # an earlier attempt got through before it could be recorded
+                    return  # an earlier attempt got through before it could be recorded
                 raise RuntimeError(f"{branch} has moved since this work began; send the follow-up again")
             # not forced: commits that other people add are never overwritten
             self._git(token, clone, "push", "-q", "origin", f"{new}:refs/heads/{branch}")
-        return url
 
     @contextmanager
     def _commit(self, repo, token, parent, message, patch):
@@ -154,7 +302,7 @@ class GitHubApp:
             clone = os.path.join(tmp, "repo")
             # the patch goes into the index only: none of the repository's files are written on the Host,
             # whose filesystem may not tell apart names the repository does
-            self._clone(repo, token, clone, "--no-checkout")
+            self._clone(repo, token, clone, "--no-checkout", "--filter=blob:none")
             self._git(token, clone, "read-tree", parent)
             self._git(token, clone, "apply", "--cached", "--binary", "--whitespace=nowarn",
                       input=patch.encode("utf-8", "surrogateescape"))
@@ -167,35 +315,20 @@ class GitHubApp:
             return found["html_url"]
         return None
 
-    def _token(self, repo):
-        """A short-lived token that works on this one repository."""
-        if not _REPO.fullmatch(repo):
+    def _token(self, repo=None):
+        """This person's token; a name that is not owner/name is refused before any call is made."""
+        if repo is not None and not _REPO.fullmatch(repo):
             raise ValueError(f"name the repository as owner/name, not {repo!r}")
-        jwt = self._jwt()
-        try:
-            installation = self._api("GET", f"/repos/{repo}/installation", jwt)["id"]
-        except _Refused as refused:
-            if refused.status != 404:
-                raise
-            raise RuntimeError(f"GitHub knows no installation for {repo}: is the app installed on it?") from None
-        return self._api("POST", f"/app/installations/{installation}/access_tokens", jwt,
-                         {"repositories": [repo.split("/")[1]],
-                          "permissions": {"contents": "write", "pull_requests": "write"}})["token"]
-
-    def _jwt(self):
-        now = int(time.time())
-        signed = ".".join(_encode(json.dumps(part).encode()) for part in (
-            {"alg": "RS256", "typ": "JWT"},
-            # issued a little in the past, in case this clock runs ahead of GitHub's
-            {"iat": now - 60, "exp": now + 540, "iss": self.app_id}))
-        # openssl does the signing, which saves a cryptography package
-        done = subprocess.run(["openssl", "dgst", "-sha256", "-sign", self.key_path],
-                              input=signed.encode(), capture_output=True, timeout=30)
-        if done.returncode:
-            raise RuntimeError(f"could not sign with {self.key_path}: is it the app's private key?")
-        return f"{signed}.{_encode(done.stdout)}"
+        token = self.tokens.get(self.login) if self.login else None
+        if not token:
+            raise Reconnect("reconnect GitHub: sign in again to let the agent work with your repositories")
+        return token
 
     def _api(self, method, path, credential, body=None):
+        with insights.timed("github", f"api_{method.lower()}"):
+            return self._api_call(method, path, credential, body)
+
+    def _api_call(self, method, path, credential, body=None):
         request = urllib.request.Request(
             self.api_url + path, None if body is None else json.dumps(body).encode(), method=method,
             headers={"Authorization": f"Bearer {credential}", "Accept": "application/vnd.github+json",
@@ -207,12 +340,18 @@ class GitHubApp:
         except urllib.error.HTTPError as error:
             with error:
                 detail = error.read().decode(errors="replace").replace(credential, "[credential]")
+            if error.code == 401:
+                raise Reconnect("reconnect GitHub: it no longer accepts your sign-in") from None
             raise _Refused(error.code, detail[:1000]) from None
 
     def _clone(self, repo, token, target, *options):
         self._git(token, None, "clone", "-q", *options, "--", f"{self.git_url}/{repo}.git", target)
 
     def _git(self, token, cwd, *args, input=None):
+        with insights.timed("github", f"git_{args[0]}"):
+            return self._git_call(token, cwd, *args, input=input)
+
+    def _git_call(self, token, cwd, *args, input=None):
         basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
         env = {
             "PATH": os.environ["PATH"], "HOME": os.devnull, "GIT_TERMINAL_PROMPT": "0",
@@ -226,10 +365,9 @@ class GitHubApp:
         }
         done = subprocess.run(["git", *args], cwd=cwd, env=env, input=input, capture_output=True, timeout=TIMEOUT)
         if done.returncode:
-            detail = done.stderr.decode(errors="replace").replace(token, "[token]").replace(basic, "[token]")
+            detail = done.stderr.decode(errors="replace").replace(basic, "[token]")
+            detail = detail.replace(token, "[token]") if token else detail
+            if re.search(r"Authentication failed|error: 401", detail):
+                raise Reconnect("reconnect GitHub: it no longer accepts your sign-in")
             raise RuntimeError(f"git {args[0]} failed: {detail.strip()[-1500:]}")
         return done.stdout.decode(errors="replace").strip()
-
-
-def _encode(data):
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()

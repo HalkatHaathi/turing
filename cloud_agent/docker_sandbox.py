@@ -1,6 +1,8 @@
 """The real Sandbox: a Docker container on the Host, with nothing of the Host mounted into it."""
+import functools
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -11,8 +13,10 @@ import threading
 import time
 import subprocess
 import sys
+import urllib.request
 import uuid
 
+from . import insights
 from .live import TERMINAL
 from .loop import SandboxLost
 
@@ -90,10 +94,29 @@ BLOCKED = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0
            "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4")
 # the usual resolver sits on a blocked address
 DNS = ("1.1.1.1", "8.8.8.8")
-# shortcut: a network that gives the Host a public IPv4 address would need that address blocked too
 _FIREWALL = ("set -e; iptables -A OUTPUT -o lo -j ACCEPT; "
              "iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT; "
              'for range in "$@"; do iptables -A OUTPUT -d "$range" -j REJECT; done')
+
+
+@functools.lru_cache(maxsize=1)
+def host_addresses():
+    """The Host's own public IPv4 addresses, which a Sandbox must not reach either: HOST_PUBLIC_IP (comma separated),
+    or on EC2 what the instance metadata says. None on a laptop, where there is none to read."""
+    named = [a.strip() for a in os.environ.get("HOST_PUBLIC_IP", "").split(",") if a.strip()]
+    if named:
+        return [f"{ipaddress.IPv4Address(a)}/32" for a in named]  # a mistyped address stops the start
+    try:  # IMDSv2; the metadata address itself is blocked for Sandboxes by 169.254.0.0/16
+        base = "http://169.254.169.254/latest"
+        token = urllib.request.urlopen(urllib.request.Request(
+            f"{base}/api/token", method="PUT", headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"}), timeout=1).read()
+        found = urllib.request.urlopen(urllib.request.Request(
+            f"{base}/meta-data/public-ipv4", headers={"X-aws-ec2-metadata-token": token.decode()}), timeout=1).read()
+        return [f"{ipaddress.IPv4Address(found.decode().strip())}/32"]
+    except (OSError, ValueError):
+        return []
+
+
 # the tag follows the recipe, so a changed recipe is never served by a stale image
 IMAGE = f"cloud-agent-sandbox:{hashlib.sha256(DOCKERFILE.encode()).hexdigest()[:12]}"
 ROOT = "/workspace/repo"
@@ -118,6 +141,10 @@ _RUN = ('out=$(mktemp); timeout -s KILL "$2" bash -c "$1" >"$out" 2>&1 </dev/nul
 
 class DockerSandbox:
     def __enter__(self):
+        with insights.timed("sandbox", "start"):
+            return self._start()
+
+    def _start(self):
         if _docker("image", "inspect", IMAGE).returncode:
             _check(_docker("build", "-t", IMAGE, "-", input=DOCKERFILE.encode(), timeout=900))
         _remove_abandoned()
@@ -136,7 +163,7 @@ class DockerSandbox:
             _check(_docker(
                 "run", "--rm", "--network", f"container:{self.name}",
                 "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", IMAGE,
-                "sh", "-c", _FIREWALL, "sh", *BLOCKED))
+                "sh", "-c", _FIREWALL, "sh", *BLOCKED, *host_addresses()))
         except BaseException:
             self.__exit__()
             raise
@@ -199,9 +226,10 @@ class DockerSandbox:
 
     def browser(self, action, args):
         """Do one thing in the agent's browser: (what happened, a picture as base64 or None)."""
-        self._start_browser()
-        _, output = self.run(f"node /opt/browser.js {shlex.quote(action)} {shlex.quote(json.dumps(args))}",
-                             workdir="/tmp", timeout=60)
+        with insights.timed("browser", action):
+            self._start_browser()
+            _, output = self.run(f"node /opt/browser.js {shlex.quote(action)} {shlex.quote(json.dumps(args))}",
+                                 workdir="/tmp", timeout=60)
         try:
             answer = json.loads(output.strip().splitlines()[-1])
         except (ValueError, IndexError):

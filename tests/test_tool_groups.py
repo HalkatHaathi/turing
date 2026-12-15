@@ -61,13 +61,11 @@ class ToolGroupsTest(unittest.TestCase):
         self.assertEqual(loop.loaded(events), {"browser"})
         self.assertIn("browser_open", {t["name"] for t in loop.tools_for(events)})
 
-    def test_a_question_keeps_its_read_only_limits_with_or_without_the_browser(self):
+    def test_a_question_has_only_reading_tools_and_cannot_load_the_browser(self):
         self.start(LOAD, base.say("answer"), ask=True)
-        before, after = self.provider.offered
-        self.assertNotIn("write_file", before | after)
-        self.assertIn("load_tools", before)
-        self.assertNotIn("browser_open", before)
-        self.assertIn("browser_open", after)
+        for offered in self.provider.offered:
+            self.assertEqual(offered & {"write_file", "run_command", "load_tools", "browser_open"}, set())
+            self.assertIn("search_code", offered)
 
 
 if __name__ == "__main__":

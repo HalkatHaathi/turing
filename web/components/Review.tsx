@@ -38,7 +38,7 @@ export default function Review({ tasks }: { tasks: Task[] }) {
               <li key={p.url} className="flex items-center gap-4 px-4 py-3">
                 <GitPullRequest size={16} className="shrink-0 text-ok" aria-hidden />
                 <a href={`#/tasks/${t.id}`} className="min-w-0 flex-1 hover:underline">
-                  <span className="block truncate">{title(t)} <span className="text-faint">{t.pull_requests.length > 1 ? `${shortName(p.repo)} ` : ""}#{numberOf(p.url)}</span></span>
+                  <span className="block truncate">{title(t)} <span className="text-faint">{t.pull_requests.length > 1 ? `${shortName(p.repo)} ` : ""}{numberOf(p.url) ? `#${numberOf(p.url)}` : `committed to ${t.branch}`}</span></span>
                   <span className="block truncate text-xs text-faint">{ago(t.updated)} · {t.creator ?? "agent"} · {p.repo}</span></a>
                 <span className="text-xs tabular-nums"><span className="text-ok">+{p.added}</span> <span className="text-bad">−{p.removed}</span></span>
                 <a href={p.url} target="_blank" rel="noreferrer" aria-label="Open on GitHub" className="rounded-lg p-2 text-dim hover:text-ink"><ExternalLink size={15} /></a>

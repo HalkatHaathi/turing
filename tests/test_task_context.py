@@ -50,6 +50,13 @@ class TaskContextTest(unittest.TestCase):
         self.assertGreater(sizes["tools"], 0)
         self.assertGreater(use["window"], 0)
 
+    def test_the_parts_add_up_to_what_the_provider_counted(self):
+        counted = {**base.say("done"), "usage": {"input": 9_000, "output": 5}}
+        self.start(counted)
+        task = self.service.submit(self.repo_name, "When is the launch day?", creator=ALICE)
+        total = sum(p["tokens"] for p in self.service.context_use(task)["parts"])
+        self.assertAlmostEqual(total, 9_000, delta=9_000 * 0.02)  # nothing was added after that reply but the reply
+
     def test_a_refused_item_stops_the_task_from_starting(self):
         self.start()
         with self.assertRaises(ValueError):
@@ -102,16 +109,17 @@ class TaskContextTest(unittest.TestCase):
 
 class TaskContextWebTest(unittest.TestCase):
     setUp = base.TaskServiceTest.setUp
-    ask = test_web.WebTest.ask
+    ask, introduce = test_web.WebTest.ask, test_web.WebTest.introduce
 
     def test_routes_check_who_is_asking(self):
         store = Context(self.tmp / "events.db", HashEmbedder(), MemoryIndex())
         service = TaskService(self.tmp / "events.db", Seeing([base.NO_TESTS, loop.NeedsPerson("x")]), LocalSandbox,
                               self.github, context=store)
-        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda repo: True)
+        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda repo, person=None: True)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
+        self.introduce(ALICE, BOB)
         status, made, _ = self.ask("POST", "/api/tasks", {"repo": str(self.repo), "request": "Look",
                                                            "items": [{"text": SECRET, "name": "launch.md"}]}, ALICE)
         self.assertEqual(status, 201)

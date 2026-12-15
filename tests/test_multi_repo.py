@@ -83,10 +83,10 @@ class MultiRepoTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "at most 5"):
             service.submit(str(self.repo), "Greet", attach=[f"o/r{i}" for i in range(5)])
 
-    def test_a_repository_the_app_is_not_installed_on_is_refused_before_anything_starts(self):
-        self.github.not_installed = {str(self.lib)}
+    def test_a_repository_the_token_cannot_read_is_refused_before_anything_starts(self):
+        self.github.refused = {str(self.lib)}
         service = self.service()
-        with self.assertRaisesRegex(ValueError, "not installed.*lib"):
+        with self.assertRaisesRegex(ValueError, "cannot read.*lib"):
             service.submit(str(self.repo), "Greet", attach=[str(self.lib)])
         self.assertEqual(service.tasks(), [])
 
@@ -132,14 +132,15 @@ class MultiRepoTest(unittest.TestCase):
 
 
 class MultiRepoWebTest(MultiRepoTest):
-    ask = test_web.WebTest.ask
+    ask, introduce = test_web.WebTest.ask, test_web.WebTest.introduce
     both = MultiRepoTest.both
 
     def serve(self, service):
-        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda r: True)
+        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda r, person=None: True)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
+        self.introduce()
 
     def test_attached_repositories_must_be_names_of_one_owner_and_at_most_five_in_all(self):
         service = self.service()
@@ -152,7 +153,8 @@ class MultiRepoWebTest(MultiRepoTest):
         self.assertEqual(send(["main"]), 400)  # twice
 
     def test_the_changes_of_each_repository_are_served_apart(self):
-        service, task_id = self.submit(*self.both())
+        service = self.service(*self.both())
+        task_id = service.submit(str(self.repo), "Greet", attach=[str(self.lib)], creator="alice@example.test")
         self.serve(service)
         status, body, _ = self.ask("GET", f"/api/tasks/{task_id}/changes")
         self.assertEqual(status, 200)

@@ -19,6 +19,7 @@ function Dir({ path, depth, round }: { path: string; depth: number; round: numbe
   const pad = { paddingLeft: 8 + depth * 12 };
   if (error) return <div style={pad}><Problem text={error} /></div>;
   if (!entries) return <p style={pad} className="py-1 text-xs text-faint">Loading…</p>;
+  if (!path && !entries.length) return <p style={pad} className="py-1 text-xs text-faint">No files yet. They appear once the repository is cloned.</p>;
   return (
     <ul>{entries.map((e) => {
       const full = path ? `${path}/${e.name}` : e.name;

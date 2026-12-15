@@ -74,7 +74,7 @@ class PruningTest(unittest.TestCase):
             return base.call("fetch_output", ref=ref, start="0")
 
         # fetch runs when the model is asked, so it reads the placeholder it was shown
-        self.start(12_000, printed("a"), printed("b"), run("echo one"), run("echo two"), printed("c"), fetch)
+        self.start(24_000, printed("a"), printed("b"), run("echo one"), run("echo two"), printed("c"), fetch)
         self.assertEqual(self.provider.summaries, 0)
         outputs = self.shown()
         self.assertIn("characters left out to save room", outputs[0])

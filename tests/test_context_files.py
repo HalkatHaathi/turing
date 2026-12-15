@@ -211,7 +211,7 @@ class ContextFilesWebTest(unittest.TestCase):
     def test_identity_decides_who_may_replace_or_delete(self):
         store = Context(self.tmp / "events.db", HashEmbedder(), MemoryIndex(), owner=BOSS)
         service = TaskService(self.tmp / "events.db", Seeing([]), LocalSandbox, self.github, context=store)
-        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda repo: repo == "me/app")
+        self.server = make_server(service, "127.0.0.1", 0, repo_ok=lambda repo, person=None: repo == "me/app")
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)

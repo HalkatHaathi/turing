@@ -1,6 +1,7 @@
 """Long output is cut in what the model sees, kept whole on the Host, and can be fetched in parts."""
 import os
 import re
+import subprocess
 import sqlite3
 import time
 import unittest
@@ -65,7 +66,11 @@ class SavedOutputsTest(unittest.TestCase):
             self.assertTrue(output.startswith("error:"), output[:100])
 
     def test_it_can_still_be_fetched_after_resuming_and_by_a_question(self):
-        task_id = self.start(base.call("run_command", command=LONG), loop.NeedsPerson("no balance"), ask=True)
+        # a question runs nothing, so its long output comes from a long file
+        (self.repo / "long.txt").write_text("a" * 20000 + "MIDDLE" + "b" * 20000 + "END")
+        for args in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "long"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True)
+        task_id = self.start(base.call("read_file", path="long.txt"), loop.NeedsPerson("no balance"), ask=True)
         self.assertEqual(self.service.task(task_id)["status"], "paused")
         self.provider.replies = iter([self.fetch("20000"), base.say("done")])
         self.service.resume(task_id)

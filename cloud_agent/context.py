@@ -14,6 +14,8 @@ import zlib
 from contextlib import closing
 from pathlib import Path
 
+from . import insights
+
 PASSAGE = 1_600  # characters, about 400 tokens
 OVERLAP = 200
 # what the Host owner may change; the defaults of the spec. Typed text counts as a file.
@@ -134,7 +136,8 @@ class LocalEmbedder:
                 raise RuntimeError("the embedding library is not installed (pip install fastembed)") from None
             # kept in the user's cache: the default folder is a temporary one, and the model would be fetched again
             self._model = TextEmbedding(self.name, cache_dir=os.path.expanduser("~/.cache/cloud-agent/embeddings"))
-        return [vector.tolist() for vector in self._model.embed(texts)]
+        with insights.timed("embeddings", "embed"):
+            return [vector.tolist() for vector in self._model.embed(texts)]
 
 
 class Context:

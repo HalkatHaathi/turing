@@ -2,11 +2,10 @@
 import { useEffect, useState } from "react";
 import { call, ContextItem, Finding, readFile } from "@/lib/api";
 import { Button, field, Page, Problem, ToneDot } from "./bits";
+import Connectors from "./Connectors";
 
 type Usage = { caps: Record<string, number>; usage: { items: number; bytes: number; host_bytes: number }; owner: boolean;
   rules: { skip_dirs: string[]; types: string[]; names: string[]; binary: string[] } };
-type Conn = { id: number; name: string; url: string; added_by: string; status: string; reason: string | null; tools: string[]; can_remove: boolean };
-type Conns = { connectors: Conn[]; allow_private: boolean; owner: boolean };
 type Done = { added: number; replaced: number; unchanged: number; removed: number; skipped: { path: string; reason: string }[] };
 
 const tone = (s: string) => s === "ready" ? "ok" : s === "failed" ? "bad" : "warn";
@@ -21,10 +20,8 @@ export default function Context({ repo }: { repo: string }) {
   const [use, setUse] = useState<Usage | null>(null), [folder, setFolder] = useState(""), [picked, setPicked] = useState<File[]>([]);
   const [found, setFound] = useState<Finding[]>([]), [edits, setEdits] = useState<Record<number, string>>({}), [replaces, setReplaces] = useState<Record<number, string>>({});
   const [done, setDone] = useState<Done | null>(null), [local, setLocal] = useState<string[]>([]), [caps, setCaps] = useState<Record<string, string> | null>(null);
-  const [conns, setConns] = useState<Conns | null>(null), [cn, setCn] = useState({ name: "", url: "", token: "", ok: false }), [adding, setAdding] = useState(false);
   const load = (n: string) => {
-    if (!n) { setItems(null); setUse(null); setConns(null); return Promise.resolve(); }
-    call<Conns>("GET", `/api/connectors?repo=${encodeURIComponent(n)}`).then(setConns).catch(() => setConns(null));
+    if (!n) { setItems(null); setUse(null); return Promise.resolve(); }
     call<Usage>("GET", `/api/context/usage?repo=${encodeURIComponent(n)}`).then((u) => setUse(u.caps ? u : null)).catch(() => {});
     call<Finding[]>("GET", `/api/findings?repo=${encodeURIComponent(n)}`).then(setFound).catch(() => {});
     return call<ContextItem[]>("GET", `/api/context?repo=${encodeURIComponent(n)}`).then(setItems).catch((e) => setError(e.message));
@@ -126,32 +123,7 @@ export default function Context({ repo }: { repo: string }) {
             </li>))}
         </ul>
       </section>}
-      {conns && <section aria-labelledby="connectors" className="mb-8">
-        <h2 id="connectors" className="mb-2 text-sm font-semibold">Connectors</h2>
-        <p className="mb-2 text-sm text-dim">Outside services (MCP servers) this repository's Tasks can use. Every call waits for the Task creator's approval.</p>
-        <ul className="divide-y divide-line rounded-2xl bg-surface">
-          {conns.connectors.length === 0 ? <li className="px-4 py-4 text-dim">None yet.</li> : conns.connectors.map((c) => (
-            <li key={c.id} className="grid gap-1 px-4 py-3">
-              <div className="flex items-center gap-3"><ToneDot tone={c.status === "connected" ? "ok" : c.status === "unreachable" ? "bad" : "warn"} />
-                <span className="font-medium">{c.name}</span><span className="text-sm text-dim">{c.status === "needs reconnecting" ? `Needs reconnecting (${c.added_by})` : c.status}</span>
-                <span className="flex-1" />
-                <button className="text-sm text-dim underline" onClick={() => guard(() => call("POST", `/api/connectors/${c.id}/check`, {}))}>Check</button>
-                {c.can_remove && <button className="text-sm text-dim hover:text-bad" onClick={() => guard(() => call("POST", `/api/connectors/${c.id}/remove`, {}))}>Remove</button>}</div>
-              <p className="text-xs text-faint">{c.url} · connected by {c.added_by}{c.reason ? ` · ${c.reason}` : ""}</p>
-              <p className="text-xs text-faint">Tools: {c.tools.length ? c.tools.join(", ") : "none"}</p>
-            </li>))}
-        </ul>
-        {!adding ? <button className="mt-2 text-sm text-dim underline" onClick={() => setAdding(true)}>Add a Connector</button> :
-          <form className="mt-2 grid gap-2 rounded-2xl bg-surface p-4" onSubmit={(e) => { e.preventDefault(); guard(async () => { await call("POST", "/api/connectors", { repo, name: cn.name, url: cn.url, token: cn.token, acknowledged: cn.ok }); setCn({ name: "", url: "", token: "", ok: false }); setAdding(false); }); }}>
-            <input className={field} aria-label="Connector name" placeholder="Name, e.g. Linear" value={cn.name} onChange={(e) => setCn({ ...cn, name: e.target.value })} />
-            <input className={field} aria-label="Connector address" placeholder="https://example.com/mcp" value={cn.url} onChange={(e) => setCn({ ...cn, url: e.target.value })} />
-            <input className={field} type="password" autoComplete="off" aria-label="Connector token" placeholder="Bearer token" value={cn.token} onChange={(e) => setCn({ ...cn, token: e.target.value })} />
-            <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={cn.ok} onChange={(e) => setCn({ ...cn, ok: e.target.checked })} />
-              <span>I understand that every Teammate's Tasks on this repository will act with my login on this service, each call after the Task creator approves it.</span></label>
-            <div className="flex gap-3"><Button primary disabled={!cn.ok}>Connect</Button><button type="button" className="text-sm text-dim underline" onClick={() => setAdding(false)}>Cancel</button></div></form>}
-        {conns.owner && <label className="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={conns.allow_private} onChange={(e) => guard(() => call("POST", "/api/connectors/private", { allow: e.target.checked }))} />
-          Allow addresses on this computer or on private and Tailscale networks</label>}
-      </section>}
+      <Connectors repo={repo} />
       <section aria-labelledby="items">
         <h2 id="items" className="mb-2 text-sm font-semibold">Items</h2>
         <ul className="divide-y divide-line rounded-2xl bg-surface">

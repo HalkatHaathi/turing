@@ -11,10 +11,11 @@ from contextlib import contextmanager, suppress
 
 from dbos import DBOS, SetWorkflowID
 
-from . import changes, loop, repos
+from . import changes, insights, jobs, loop, reading, repos
+from .github import Reconnect
 from .automations import Automations
 from .connectors import ConnectorView
-from .context import TaskView, task_scope
+from .context import CAPS, TaskView, task_scope
 from .events import EventLog
 from .git import git, patch_since, paths
 from .live import LiveView
@@ -39,6 +40,7 @@ _NEW_WORK = ("continued", "followup")
 MAX_RUNNING = 3
 # a finished Task's Sandbox stays usable this long once nobody uses it, and never past this age
 KEEP_IDLE = 30 * 60
+PR_POLL, PR_WATCH = 10 * 60, 30 * 86400  # how often an open pull request is asked about, and until when
 KEEP_MAX = 90 * 60
 _ACTIVE = ("queued", "running")
 # DBOS is one per process, so one service at a time is the live one
@@ -57,14 +59,20 @@ class TaskService(LiveView):
     """The one public way to submit Tasks and see what happened to them."""
 
     def __init__(self, db_path, provider, new_sandbox, github, clock=time.monotonic, max_running=MAX_RUNNING,
-                 providers=None, risky=None, keep=False, output_limits=None, context=None, connectors=None):
+                 providers=None, risky=None, keep=False, output_limits=None, context=None, connectors=None, prices=None, alerts=None, exporter=None, failures=None):
         self.log = EventLog(db_path, **(output_limits or {}))
         self.log.prune_outputs()
         self.automations = Automations(db_path)
         self.context = context  # the Context items, when this Host can search them
+        self.alerts = alerts  # the Alert rules, when this Host has them
+        self.failures = failures  # the Failure log, when this Host has one
+        self.exporter = exporter  # the OTLP export of the Insights, when set
+        if alerts:
+            alerts.probe = self.probe
         self.connectors = connectors  # the Connectors (remote MCP servers), when this Host has a registry
         self.provider = provider  # for Tasks that name none
         self.providers = providers  # each person's own
+        self.prices = prices
         self.risky = risky  # each person's own list of Risky commands
         self.new_sandbox = new_sandbox
         self.github = github
@@ -82,7 +90,8 @@ class TaskService(LiveView):
             threading.Thread(target=self._sweeper, daemon=True).start()
         self._activate()
 
-    def submit(self, repo, request, wait=True, creator=None, provider=None, review=False, ask=False, attach=(), items=()):
+    def submit(self, repo, request, wait=True, creator=None, provider=None, review=False, ask=False, attach=(), items=(),
+               from_branch=None, direct=False):
         """Queue a Task and return its id once it has ended, or at once with wait=False.
 
         Failures are recorded, not raised."""
@@ -90,9 +99,27 @@ class TaskService(LiveView):
         self._owned(creator, provider)
         attach = list(attach)
         repos.plan(repo, attach)  # refuses what cannot work, before anything starts
-        missing = self.github.missing_installations([repo, *attach]) if attach else []
-        if missing:
-            raise ValueError(f"the GitHub App is not installed on: {', '.join(missing)}")
+        github = self.github.as_(creator)
+        try:
+            refused = github.unreachable([repo, *attach])
+        except Reconnect as error:
+            raise ValueError(str(error)) from None
+        if refused:
+            raise ValueError(f"your GitHub sign-in cannot read: {', '.join(refused)}")
+        if from_branch:
+            if ask:
+                raise ValueError("a question reads the default branch")
+            if not re.fullmatch(r"(?!-)(?!.*\.\.)[A-Za-z0-9._/-]+", from_branch):
+                raise ValueError(f"{from_branch!r} is not a branch name")
+            try:
+                github.head(repo, from_branch)
+            except Exception as error:
+                raise ValueError(f"cannot start from branch {from_branch} of {repo}: is it pushed?") from error
+        if direct:
+            if not from_branch or attach:
+                raise ValueError("committing to a branch takes one repository and the branch to commit to")
+            if github.branches(repo)["default"] == from_branch:
+                raise ValueError("the agent does not commit straight to the default branch: it opens a pull request")
         task_id = uuid.uuid4().hex[:12]
         if items and self.context is None:
             raise ValueError("this Host does not keep Context items")
@@ -102,17 +129,18 @@ class TaskService(LiveView):
             self.context.add(repo, item.get("title", ""), item.get("text"), creator, name=item.get("name"), task=task_id,
                              data=item.get("data"))
         self.log.append(task_id, "submitted", repo=repo, request=request, creator=creator, provider=provider,
-                        **({"kind": "ask"} if ask else {}), **({"attach": attach} if attach else {}))
+                        **({"kind": "ask"} if ask else {}), **({"attach": attach} if attach else {}),
+                        **({"from_branch": from_branch} if from_branch else {}), **({"direct": True} if direct else {}))
         if review:
             self.log.append(task_id, "mode", mode="review")
         self._start(task_id, task_id, wait)
         return task_id
 
     def follow_up(self, task_id, message, wait=True):
-        """Ask for more work on a Task's pull request; it arrives there as further commits."""
+        """Ask for more work on a Task's pull request (it arrives as further commits), or a further question."""
         self._activate()
         task = self.task(task_id)
-        if task["status"] in (*_ACTIVE, "paused") or not task["pull_requests"]:
+        if task["status"] in (*_ACTIVE, "paused") or not (task["pull_requests"] or task["kind"] == "ask"):
             raise ValueError(f"Task {task_id} has no pull request to follow up, or is not at rest")
         self._not_pushing(task_id)
         if not message.strip():
@@ -137,6 +165,10 @@ class TaskService(LiveView):
         if name is not None and not (self.providers and any(
                 p["name"] == name for p in self.providers.names(person))):
             raise ValueError(f"Add a model provider in Settings first" if not name else f"{person} has no Provider named {name}")
+
+    def _gh(self, task_id):
+        """GitHub as the Task's Owner: their token, nobody else's."""
+        return self.github.as_(self.events(task_id)[0].get("creator"))
 
     def _risky_for(self, task_id):
         creator = self.events(task_id)[0].get("creator")
@@ -196,6 +228,44 @@ class TaskService(LiveView):
         """End a Task that is queued or working; it stops before its next step."""
         self._at_work(task_id)
         self.log.append(task_id, "stop_requested")
+
+    def trash(self, task_id, deleted=True):
+        """Put a Task in the trash, or take it out again; nothing of it is removed."""
+        if deleted and self.task(task_id)["status"] in _ACTIVE:
+            raise ValueError("stop the Task first")
+        self.log.append(task_id, "trashed" if deleted else "restored")
+
+    def background(self, task_id):
+        """The commands of a Task that went to the background, newest first, with what the running ones print now."""
+        live = self.task(task_id)["status"] in _ACTIVE
+        events = self.events(task_id)
+        ended = {e["job"]: e for e in events if e["type"] == "job_ended"}
+        with self._boxes_lock:
+            box = self._boxes.get(task_id)
+        found = []
+        for job in (e for e in events if e["type"] == "job"):
+            end = ended.get(job["job"])
+            status = end["status"] if end else "running" if live else "lost"
+            output = end.get("output", "") if end else ""
+            if status == "running" and box:
+                with suppress(Exception):  # it may be ending, or the Sandbox with it
+                    output = jobs.output(box["sandbox"], job, 20_000)
+            # bytes that are not text cannot be sent
+            found.append({"job": job["job"], "command": job["command"], "status": status,
+                          "exit_code": end.get("exit_code") if end else None,
+                          "output": output.encode("utf-8", "replace").decode()})
+        return found[::-1]
+
+    def stop_job(self, task_id, number):
+        """Stop one background command; the Task carries on, and the agent is told."""
+        self._at_work(task_id)
+        job = next((e for e in loop.open_jobs(self.events(task_id)) if e["job"] == number), None)
+        with self._boxes_lock:
+            box = self._boxes.get(task_id)
+        if job is None or box is None:
+            raise ValueError("that command is not running")
+        self.log.append(task_id, "job_stop_requested", job=number)  # first, so that its end is known to be this
+        jobs.kill(box["sandbox"], job)
 
     def message(self, task_id, text):
         """Tell a Task that is queued or working something; it reads it before its next step."""
@@ -297,10 +367,73 @@ class TaskService(LiveView):
             if turns % 120 == 0:  # hourly: on a quiet Host nothing else removes what has expired
                 with suppress(Exception):
                     self.log.prune_outputs()
+                    if self.failures:
+                        self.failures.prune()
             with suppress(Exception):
                 self.sweep()
             with suppress(Exception):
                 self.run_due()
+            with suppress(Exception):
+                self.poll_pull_requests()
+            if self.alerts:
+                with suppress(Exception):
+                    self.alerts.tick()
+            if self.exporter:
+                with suppress(Exception):  # a vendor that is away must not stop the rest
+                    self.exporter.tick()
+
+    def probe(self, now):
+        """What the alerts need that the counters do not hold: the Tasks that are at work, and how full storage is. Only
+        Tasks with an event in the last hour are looked at, so that the cost does not grow with every Task there has been."""
+        tasks, running = [], 0
+        for task_id in self.log.recent(now - 3600):
+            task = self.task(task_id)
+            if task["status"] == "running":
+                running += 1
+            if task["status"] not in _ACTIVE and not task["pending_approval"]:
+                continue
+            figures = self.figures(task_id)
+            asked = self.log.last_time(task_id, "approval_requested")
+            tasks.append({"id": task_id, "owner": task["creator"], "steps": figures["steps"],
+                          "compactions": figures["tokens"]["compactions"],
+                          "usd": (figures["cost"] or {}).get("usd"),
+                          "approval_wait": now - asked if task["pending_approval"] and asked else None})
+        stored = max(self.log.stored_bytes() / self.log.output_host_bytes,
+                     self.context._host_bytes() / CAPS["host_bytes"] if self.context else 0)
+        return {"running": running, "max": self.max_running, "tasks": tasks, "storage": stored}
+
+    def poll_pull_requests(self, now=None):
+        """Ask GitHub about each open pull request, as the person whose Task it is: every 10 minutes at first, hourly
+        after two days, and no more after a month. A merge or a close is recorded, and counted without the person."""
+        now = time.time() if now is None else now
+        for task_id, repo, branch, since, checked in self.log.watched():
+            if now - since > PR_WATCH:
+                self.log.unwatch(task_id, repo)
+            elif now - checked >= (PR_POLL if now - since < 2 * 86400 else 3600):
+                self.log.checked(task_id, repo, now)
+                try:
+                    with insights.working_for(self.events(task_id)[0].get("creator"), task_id):
+                        info = self._gh(task_id).pull_request_state(repo, branch)
+                except Exception:  # GitHub away, or the person must sign in again: the next round asks again
+                    continue
+                events = self.events(task_id)
+                if info["state"] in ("merged", "closed"):
+                    self.log.unwatch(task_id, repo)
+                if info["state"] == "merged":
+                    # a Hand edit is pushed as a commit by the agent's name, but it is a person's
+                    human = info["human_commits"] + sum(e["type"] == "hand_edits_pushed" and e.get("repo", events[0]["repo"]) == repo
+                                                       for e in events)
+                    self.log.append(task_id, "pr_merged", repo=repo, human_commits=human)
+                    insights.record("task", "pr", 0, "merged_edited" if human else "merged_clean", who=events[0].get("creator"))
+                    self._pr_ended(task_id, events, "merged_edited" if human else "merged_clean")
+                elif info["state"] == "closed":
+                    self.log.append(task_id, "pr_closed", repo=repo)
+                    insights.record("task", "pr", 0, "closed", who=events[0].get("creator"))
+                    self._pr_ended(task_id, events, "closed")
+
+    def _pr_ended(self, task_id, events, outcome):
+        if self.alerts:
+            self.alerts.notify("pr_ended", events[0].get("creator"), task_id, outcome)
 
     def _release(self, task_id):
         with self._boxes_lock:
@@ -346,6 +479,8 @@ class TaskService(LiveView):
                      "notification_listener_polling_interval_sec": 0.1})  # also how long closing takes
         DBOS.launch()
         self._queue = DBOS.register_queue("tasks", worker_concurrency=self.max_running, polling_interval_sec=0.1)
+        # their own, so that a Question never waits behind coding Tasks
+        self._questions = DBOS.register_queue("questions", worker_concurrency=self.max_running, polling_interval_sec=0.1)
 
     def _workflow_id(self, task_id):
         times = sum(e["type"] in _NEW_WORK for e in self.events(task_id))
@@ -354,7 +489,8 @@ class TaskService(LiveView):
     def _start(self, task_id, workflow_id, wait=True):
         self._activate()
         with SetWorkflowID(workflow_id):
-            handle = self._queue.enqueue(_task_workflow, task_id)
+            queue = self._questions if self.events(task_id)[0].get("kind") == "ask" else self._queue
+            handle = queue.enqueue(_task_workflow, task_id)
         if wait:
             handle.get_result()
 
@@ -374,7 +510,8 @@ class TaskService(LiveView):
                 return
             self.log.append(task_id, "attempt")
             try:
-                self._work(task_id)
+                with insights.working_for(events[0].get("creator"), task_id):
+                    self._work(task_id)
             except loop.Stopped:
                 self._finish(task_id, "stopped", reason="stopped by the person who created it")
             except loop.NeedsPerson as error:
@@ -384,6 +521,7 @@ class TaskService(LiveView):
                     self._finish(task_id, "paused", reason=str(error))
             except loop.Interrupted as error:
                 self.log.append(task_id, "interrupted", reason=str(error))
+                insights.fail("task", "run", "interrupted", error, events[0].get("creator"), task_id)
                 if len(attempts) < RESUMES:
                     time.sleep(RETRY_WAIT * (len(attempts) + 1))
             except Exception as error:
@@ -391,6 +529,12 @@ class TaskService(LiveView):
 
     def _finish(self, task_id, status, **data):
         self.log.append(task_id, "finished", status=status, **data)
+        owner = self.events(task_id)[0].get("creator")
+        insights.record("task", "finished", 0, status, who=owner)
+        if status == "failed":
+            insights.fail("task", "run", "failed", data.get("reason", ""), owner, task_id)
+        if self.alerts:
+            self.alerts.notify("task_finished", owner, task_id, status)
         if status == "pull_request_opened":
             self._rest(task_id)
 
@@ -399,6 +543,8 @@ class TaskService(LiveView):
         task = self.task(task_id)
         if not task["draft_available"]:
             raise ValueError(f"Task {task_id} has no saved work to open as a draft")
+        if self._direct(self.events(task_id)):  # a draft is never put on the chosen branch itself
+            self.log.append(task_id, "separated")
         events = self.events(task_id)
         submitted = events[0]
         patch = [e for e in events if e["type"] == "changes"][-1]["patch"]
@@ -436,6 +582,7 @@ class TaskService(LiveView):
         if task["status"] == "running" and not started:
             task["status"] = "queued"
         switched = [e["name"] for e in events if e["type"] == "provider_switched"]
+        marks = [e["type"] for e in events if e["type"] in ("trashed", "restored")]
         created, updated = self.log.span(task_id)
         opened = {}
         for e in events:
@@ -449,9 +596,22 @@ class TaskService(LiveView):
         pull_requests = list(opened.values()) or ([{"repo": submitted["repo"], "url": task["pull_request"],
                                                     "added": task["added"], "removed": task["removed"]}]
                                                   if task["pull_request"] else [])
-        return {**task, "pull_requests": pull_requests, "attach": submitted.get("attach", []), "created": created, "updated": updated, "kind": submitted.get("kind", "task"),
+        return {**task, "deleted": marks[-1:] == ["trashed"], "pull_requests": pull_requests, "attach": submitted.get("attach", []), "from_branch": submitted.get("from_branch"),
+                "direct": bool(self._direct(events)),
+                "branch": None if submitted.get("kind") == "ask" else self._branch(task_id, submitted["repo"], events), "created": created, "updated": updated, "kind": submitted.get("kind", "task"),
                 "id": task_id, "repo": submitted["repo"], "request": submitted["request"],
                 "creator": submitted.get("creator"), "pending_approval": pending, "mode": "review" if loop.reviewing(events) else "auto", "tokens": loop.token_use(events), "browser": loop.has_browser(events), "provider": (switched or [submitted.get("provider")])[-1]}
+
+    def figures(self, task_id):
+        """What the Task did and cost, from its Event log. Cost is an estimate, and None where no price is known."""
+        events = self.events(task_id)
+        figures = loop.task_figures(events, self.log.span(task_id))
+        switched = [e["name"] for e in events if e["type"] == "provider_switched"]
+        creator, name = events[0].get("creator"), (switched or [events[0].get("provider")])[-1]
+        model = next((p["model"] for p in self.providers.names(creator) if p["name"] == name), None) \
+            if self.providers and creator else None
+        return {**figures, "model": model,
+                "cost": self.prices.cost(creator, model, figures["tokens"]) if self.prices and model else None}
 
     def changes(self, task_id):
         """The patch most recently saved for the Task's primary repository, or an empty one."""
@@ -484,6 +644,8 @@ class TaskService(LiveView):
 
     def _work(self, task_id):
         """One attempt in a new Sandbox, carrying on from what the Event log says was done before."""
+        if self.events(task_id)[0].get("kind") == "ask":
+            return self._answer(task_id)
         with self._sandbox(task_id) as (sandbox, born):
 
             def check_time():
@@ -500,6 +662,32 @@ class TaskService(LiveView):
                     raise loop.NeedsPerson(f"{TIME_UP} ({error})") from None
                 raise
 
+    def _answer(self, task_id):
+        """A Question: read the latest code from the Host's copy. No Sandbox, and nothing is run (ADR 0013)."""
+        events = self.events(task_id)
+        parts = []
+        for repo, folder in repos.of(events[0]):
+            try:
+                found = self._gh(task_id).copy(repo)
+            except (ValueError, loop.NeedsPerson):
+                raise
+            except Exception as error:
+                raise loop.Interrupted(f"{type(error).__name__}: {error}") from None
+            log = repos.Tagged(self.log, repo) if folder else self.log
+            log.append(task_id, "source", **{k: found[k] for k in ("commit", "branch", "stale")})
+            parts.append((folder, found["path"], found["commit"]))
+        reader = reading.Reader(parts)
+        self._read_notes(task_id, repos.Folder(reader, parts[0][0]) if parts[0][0] else reader, events)
+        self._find_context(task_id, self.events(task_id), reader)
+
+        def check_stopped():
+            if self._stopped(task_id):
+                raise loop.Stopped()
+
+        reply = loop.run(task_id, self.log, self._provider_for(task_id), reader, reading.NoTesting(),
+                         check_time=check_stopped, context=self._context_of(task_id))
+        self._finish(task_id, "answered", reason=reply)
+
     def _work_in(self, task_id, sandbox, check_time):
         events = self.events(task_id)
         if len(repos.of(events[0])) > 1:
@@ -510,9 +698,9 @@ class TaskService(LiveView):
         earlier = [e for e in since if e["type"] == "sandbox_ready"]
         clone = self._approach(task_id, repo, events, followups, self.log)
         try:
-            with self.github.checkout(repo, clone) as source:
+            with self._gh(task_id).checkout(repo, clone, **({} if clone else self._from(self.events(task_id), repo))) as source:
                 sandbox.upload(source)
-        except (ValueError, loop.Interrupted):  # a repository named wrongly stays wrong
+        except (ValueError, loop.Interrupted, loop.NeedsPerson):  # a repository named wrongly stays wrong
             raise
         except Exception as error:
             raise loop.Interrupted(f"{type(error).__name__}: {error}") from None
@@ -562,9 +750,6 @@ class TaskService(LiveView):
             with suppress(Exception):  # keep what we can, but report the original failure
                 save_work()
             raise
-        if events[0].get("kind") == "ask":
-            self._finish(task_id, "answered", reason=final_reply)
-            return
         if not testing.patch:
             self._finish(task_id, "no_changes", reason=final_reply or "the agent made no changes")
             return
@@ -575,20 +760,29 @@ class TaskService(LiveView):
         left = changes.unreviewed(loop.since_followup(self.events(task_id)), testing.patch)
         if left:
             body += "\n\n## Not reviewed\n" + "\n".join(f"- {path} (+{add} −{gone})" for path, add, gone in left)
+        direct = self._direct(self.events(task_id), repo)
         if not clone:
             self._check_head(task_id, repo, start)
+        message = f"{_title(followups[-1]['text'] if followups else request)}\n\n{body}"
         try:
-            if clone:
-                message = f"{_title(followups[-1]['text'])}\n\n{body}"
-                url = self.github.push(repo, clone, commit=start, message=message, patch=testing.patch)
+            if direct:
+                # shortcut: a Host that dies between this push and its record redoes the work and finds nothing to
+                # change; record the commit before pushing if that happens
+                url = self._gh(task_id).commit_to(repo, direct, commit=start, message=message, patch=testing.patch)
+            elif clone:
+                url = self._gh(task_id).push(repo, clone, commit=start, message=message, patch=testing.patch)
             else:
                 url = self._open(task_id, repo, start, request, body, testing.patch, branch=pr_branch)
+        except loop.NeedsPerson:  # GitHub no longer accepts the Owner's token: paused until they sign in again
+            raise
         except Exception as error:  # the work is saved: as a draft, or for the next follow-up
             self._finish(task_id, "failed", reason=f"{type(error).__name__}: {error}",
-                         draft_available=not followups)
+                         draft_available=bool(direct) or not followups)
             return
         added, removed = changes.size(testing.patch)
         self._finish(task_id, "pull_request_opened", pull_request=url, added=added, removed=removed)
+        if not direct:
+            self.log.watch(task_id, repo, pr_branch)
 
     def _work_in_many(self, task_id, sandbox, check_time, events):
         """The work of a Task with attached repositories: each in its own folder, its own tests, its own pull request."""
@@ -602,9 +796,10 @@ class TaskService(LiveView):
             earlier = [e for e in since if e["type"] == "sandbox_ready" and e.get("repo") == repo]
             clones[repo] = self._approach(task_id, repo, events, followups, log)
             try:
-                with self.github.checkout(repo, clones[repo]) as source:
+                start_at = {} if clones[repo] else self._from(self.events(task_id), repo)
+                with self._gh(task_id).checkout(repo, clones[repo], **start_at) as source:
                     sandbox.upload(source, into=folder)
-            except (ValueError, loop.Interrupted):
+            except (ValueError, loop.Interrupted, loop.NeedsPerson):
                 raise
             except Exception as error:
                 raise loop.Interrupted(f"{type(error).__name__}: {error}") from None
@@ -663,9 +858,6 @@ class TaskService(LiveView):
                 with suppress(Exception):
                     save_work()
                 raise
-            if events[0].get("kind") == "ask":
-                self._finish(task_id, "answered", reason=final_reply)
-                return
             changed = [part for part in parts if part.testing.patch]
             if not changed:
                 self._finish(task_id, "no_changes", reason=final_reply or "the agent made no changes")
@@ -689,7 +881,7 @@ class TaskService(LiveView):
                 try:
                     if clones[part.repo] and part.repo not in delivered:
                         message = f"{_title(followups[-1]['text'])}\n\n{body}"
-                        url = self.github.push(part.repo, clones[part.repo], commit=part.start, message=message,
+                        url = self._gh(task_id).push(part.repo, clones[part.repo], commit=part.start, message=message,
                                                patch=part.testing.patch)
                     else:  # opening again for the same branch updates that pull request
                         url = self._open(task_id, part.repo, part.start, request, body, part.testing.patch,
@@ -706,6 +898,7 @@ class TaskService(LiveView):
                 added, removed = changes.size(part.testing.patch)
                 self.log.append(task_id, "pr_opened", repo=part.repo, pull_request=url, added=added, removed=removed,
                                 branch=pr_branches[part.repo])
+                self.log.watch(task_id, part.repo, pr_branches[part.repo])
             if not failures:
                 self._relate(task_id)
                 self._finish(task_id, "pull_request_opened")
@@ -732,7 +925,7 @@ class TaskService(LiveView):
             return
         for repo, url in opened.items():
             try:
-                self.github.relate(repo, url, [other for r, other in opened.items() if r != repo])
+                self._gh(task_id).relate(repo, url, [other for r, other in opened.items() if r != repo])
             except Exception as error:  # the pull requests exist; the links are a courtesy
                 self.log.append(task_id, "relate_failed", repo=repo, reason=str(error))
 
@@ -767,8 +960,17 @@ class TaskService(LiveView):
 
     def _branch(self, task_id, repo, events):
         """The branch for a repository's pull request; a new one each time an earlier one was merged or closed."""
+        if self._direct(events, repo):
+            return events[0]["from_branch"]
         renewed = sum(e["type"] == "renewed" and e.get("repo", events[0]["repo"]) == repo for e in events)
         return f"agent/{task_id}" + (f"-{renewed + 1}" if renewed else "")
+
+    def _direct(self, events, repo=None):
+        """The chosen branch while the Task commits straight onto it, else None."""
+        if not events[0].get("direct") or (repo and repo != events[0]["repo"]) \
+                or any(e["type"] == "separated" for e in events):
+            return None
+        return events[0]["from_branch"]
 
     def _has_pr(self, events, repo):
         """Whether a pull request was opened for the repository's present branch."""
@@ -790,9 +992,12 @@ class TaskService(LiveView):
         if not followups or not self._has_pr(events, repo) or not hasattr(self.github, "pull_request_info"):
             return None
         branch = self._branch(task_id, repo, events)
-        info = self.github.pull_request_info(repo, branch)
-        if info["state"] in ("open", "closed"):
+        info = self._gh(task_id).pull_request_info(repo, branch)
+        direct = self._direct(events, repo)
+        if info["state"] in (("open",) if direct else ("open", "closed")):
             self._read_comments(task_id, log, info)
+        if direct:  # it carries on where the person chose, whatever became of a pull request on it
+            return None
         if info["state"] == "open":
             return branch
         log.append(task_id, "renewed", state=info["state"] or "gone")
@@ -819,14 +1024,39 @@ class TaskService(LiveView):
 
     def _check_head(self, task_id, repo, start):
         """The version check: if the repository moved while the work was being done, start again from its latest code."""
-        head = self._head(repo)
+        head = self._head(task_id, repo, **self._from(self.events(task_id), repo))
         if head and head != start:
             self.log.append(task_id, "base_moved", repo=repo, was=start, now=head)
             raise loop.Interrupted(f"{repo} changed while the work was being finished: starting again from its latest code")
 
-    def _head(self, repo):
+    def _from(self, events, repo):
+        """{"base": branch} while the primary repository's work stands on the branch the person chose."""
+        name, primary = events[0].get("from_branch"), events[0]["repo"]
+        if not name or repo != primary or any(e["type"] == "renewed" and e.get("repo", primary) == repo for e in events):
+            return {}  # after a merge or close, the work moves to the default branch (ADR 0007)
+        return {"base": name}
+
+    def branch_graph(self, task_id):
+        """For each repository: its default branch, the commit graph, and where this Task's work is."""
+        events = self.events(task_id)
+        found = []
+        for repo, folder in repos.of(events[0]):
+            asked = events[0].get("kind") == "ask"
+            working = None if asked else self._branch(task_id, repo, events)
+            base = self._from(events, repo).get("base")
+            at = [e["commit"] for e in events if e["type"] in ("sandbox_ready", "source")
+                  and e.get("repo", events[0]["repo"]) == repo]
+            graph = self._gh(task_id).graph(repo, [base] if base else [])
+            found.append({"repo": repo, "working": working, "base": base, "at": at[-1] if at else None,
+                          "pushed": bool(working) and self._has_pr(events, repo), **graph})
+        return found
+
+    def _head(self, task_id, repo, base=None):
         try:
-            return self.github.head(repo) if hasattr(self.github, "head") else None
+            if not hasattr(self.github, "head"):
+                return None
+            github = self._gh(task_id)
+            return github.head(repo, base) if base else github.head(repo)
         except Exception:  # the check is a safeguard; the pull request is still made without it
             return None
 
@@ -843,15 +1073,22 @@ class TaskService(LiveView):
                            "this repository. Look at what is missing and make the changes again.")
 
     def _open(self, task_id, repo, commit, request, body, patch, draft=False, branch=None):
-        return self.github.open_pull_request(
+        named = self._from(self.events(task_id), repo)
+        return self._gh(task_id).open_pull_request(
             repo, branch=branch or f"agent/{task_id}", commit=commit, title=_title(request), body=body, patch=patch,
-            draft=draft)
+            draft=draft, **named)
 
     def _read_notes(self, task_id, sandbox, events):
         """The repository's own notes for agents, kept in the Event log so that a resumed Task reads the same."""
         found = {}
         for name in NOTE_FILES:
-            code, text = sandbox.run(f"test -f {name} && head -c {NOTE_LIMIT} {name}")
+            if isinstance(sandbox, reading.Reader):
+                try:
+                    code, text = 0, sandbox.read_file(name)[:NOTE_LIMIT]
+                except ValueError:  # there is no such file
+                    code, text = 1, ""
+            else:
+                code, text = sandbox.run(f"test -f {name} && head -c {NOTE_LIMIT} {name}")
             # bytes were cut, so a character may be half; the model's server needs clean text
             text = text.encode("utf-8", "replace").decode("utf-8", "replace")
             if not code and text.strip():
@@ -1045,7 +1282,7 @@ def _failure(error):
     text = str(error)
     if isinstance(error, (OSError, TimeoutError)) or "timed out" in text or re.search(r"answered 5\d\d", text):
         return "retry"
-    if re.search(r"answered (401|403|404)|installation|credential", text):
+    if isinstance(error, loop.NeedsPerson) or re.search(r"answered (401|403|404)|credential", text):
         return "person"
     return "agent"
 

@@ -14,12 +14,12 @@ A **Teammate** submits a **Task** (a GitHub repository and a plain-text request)
 
 ### Access and Providers
 1. As a Teammate, I want to reach the Host from another network, so that I can use the agent without being on the owner's Wi-Fi.
-2. As a Teammate, I want to be recognised by my Tailscale identity, so that I never type an app password.
+2. As a Teammate, I want to be recognised by my Tailscale identity, so that I never type an app password. _(Replaced by GitHub sign-in: see [SPEC-cloud.md](SPEC-cloud.md).)_
 3. As the Host owner, I want only people with Tailscale access to my machine to connect, so that strangers cannot use our keys or computer.
 4. As a person, I want to choose an Anthropic or OpenAI-compatible Provider, so that I can use the model I prefer.
 5. As a person, I want to set a base URL, so that I can use routers or local model servers.
 6. As a person, I want my API key stored encrypted and kept out of the Sandbox, so that repository code cannot read it.
-7. As the Host owner, I want to connect repositories through a GitHub App, so that access can grow without being rebuilt.
+7. As the Host owner, I want to connect repositories through a GitHub App, so that access can grow without being rebuilt. _(Replaced by each person's GitHub login: see [SPEC-cloud.md](SPEC-cloud.md).)_
 50. As the Host owner, I want Sandboxes unable to reach my computer or local network while keeping internet access, so that untrusted code cannot touch my own services.
 
 ### Tasks
@@ -83,7 +83,7 @@ A **Teammate** submits a **Task** (a GitHub repository and a plain-text request)
 - The Event log is append-only and is the source of truth for the Live view, recovery and context summaries.
 - Code changes are saved to the Host after each step. A Checkpoint is those changes plus the Event log. Installed packages, running processes, browser sessions and local database contents are not kept.
 - DBOS restarts interrupted Tasks and handles the queue and time limits. A command is recorded as started before it runs.
-- Clone, push and pull request happen from the Host through a GitHub App. GitHub credentials and Provider keys never enter a Sandbox.
+- Clone, push and pull request happen from the Host with the Task Owner's own GitHub token. GitHub credentials and Provider keys never enter a Sandbox.
 - Editor and terminal are `code-server`, served through the Host with no separate password; the underlying Sandbox address must not be usable without a Host-held secret.
 - In Review mode, edits are written immediately and approval is not blocking. Risky commands block.
 - Risky means destroying data or deleting anything that existed before the Task. The list is editable and catches mistakes; it is not a security boundary.

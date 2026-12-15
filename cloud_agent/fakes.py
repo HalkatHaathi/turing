@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import reading
 from .live import TERMINAL
 
 COMMAND_TIMEOUT = 120
@@ -161,9 +162,10 @@ class RecordingGitHub:
         self.states = {}  # (repository, branch) -> "open", "merged" or "closed", where a test says so
         self.comment_list = {}  # (repository, branch) -> comments as GitHub reports them
         self.private = set()  # repositories that are private
+        self.human_commits = {}  # (repository, branch) -> commits of people on its ended pull request
         self.moves = []  # callables, each run the next time a repository's head is asked for: others pushing
         self.refuse_open = {}  # repository -> errors to raise, one for each of its next pull requests
-        self.not_installed = set()  # repositories the App is pretended not to be installed on
+        self.refused = set()  # repositories the person's token is pretended not to read
         self._remotes = {}  # repo -> scratch bare repository holding the branches
 
     def pull_request_info(self, repo, branch):
@@ -172,34 +174,77 @@ class RecordingGitHub:
         state = self.states.get((repo, branch), "open" if known else None)
         return {"state": state, "private": repo in self.private, "comments": self.comment_list.get((repo, branch), [])}
 
-    def head(self, repo):
+    def pull_request_state(self, repo, branch):
+        """{state, human_commits}: a test says how many commits other than the agent's a merged one has."""
+        state = self.pull_request_info(repo, branch)["state"]
+        return {"state": state, "human_commits": self.human_commits.get((repo, branch), 0) if state != "open" else 0}
+
+    def head(self, repo, branch=None):
         if self.moves:
             self.moves.pop(0)()
-        return _git("rev-parse", "HEAD", cwd=repo)
+        return _git("rev-parse", "--verify", f"refs/heads/{branch}" if branch else "HEAD", cwd=self._with(repo, branch))
 
-    def missing_installations(self, repos):
-        return [repo for repo in repos if repo in self.not_installed]
+    def _with(self, repo, branch):
+        """Where the branch is: pushed ones live in the scratch copy, the rest in the repository."""
+        there = self._remotes.get(repo)
+        if branch and there and _git("branch", "--list", branch, cwd=there):
+            if not _git("branch", "--list", branch, cwd=repo):
+                return there
+        return repo
+
+    def repositories(self, query=""):
+        return []
+
+    def readable(self, repo):
+        return repo not in self.refused
+
+    def branches(self, repo):
+        default = _git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo)
+        names = set()
+        for where in (repo, self._remotes.get(repo, repo)):
+            names |= set(_git("for-each-ref", "--format=%(refname:short)", "refs/heads", cwd=where).split())
+        return {"default": default, "branches": sorted(names - {default, "upstream-head"})}
+
+    def graph(self, repo, branches):
+        default = _git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo)
+        where = self._remotes.get(repo, repo)
+        if where != repo:
+            _git("fetch", "-q", os.path.abspath(repo), "+refs/heads/*:refs/heads/*", cwd=where)
+        refs = _git("for-each-ref", "--format=%(refname)", "refs/heads", cwd=where).split()
+        return {"default": default,
+                "lines": reading.graph(where, [r for r in refs if r != "refs/heads/upstream-head"])}
+
+    def copy(self, repo):
+        """A local repository is its own up-to-date copy."""
+        return {"path": repo, "commit": _git("rev-parse", "HEAD", cwd=repo),
+                "branch": _git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo), "stale": None}
+
+    def as_(self, login):
+        return self  # a local repository has no owner to act as
+
+    def unreachable(self, repos):
+        return [repo for repo in repos if repo in self.refused]
 
     @contextmanager
-    def checkout(self, repo, branch=None):
+    def checkout(self, repo, branch=None, base=None):
         if branch and repo not in self._remotes:
             raise ValueError("a recorded pull request cannot be followed up after a restart")
         with tempfile.TemporaryDirectory() as tmp:
-            source = self._remotes[repo] if branch else repo
-            only = ["--branch", branch] if branch else []
+            source = self._remotes[repo] if branch else self._with(repo, base)
+            only = ["--branch", branch or base] if branch or base else []
             _git("clone", "-q", "--no-hardlinks", *only, "--", source, tmp)
             yield tmp
 
-    def open_pull_request(self, repo, branch, commit, title, body, patch, draft=False):
+    def open_pull_request(self, repo, branch, commit, title, body, patch, draft=False, base=None):
         if self.refuse_open.get(repo):
             raise self.refuse_open[repo].pop(0)
         url = f"fake://pull/{repo.rsplit('/', 1)[-1]}/{branch}"
-        self._commit(repo, branch, commit, title, patch)
+        self._commit(repo, branch, commit, title, patch, base)
         # as GitHub does, opening again for a branch already holding a pull request updates that one
         self.pull_requests[:] = [p for p in self.pull_requests if not (p["repo"] == repo and p["branch"] == branch)]
         self.pull_requests.append(
             {"url": url, "repo": repo, "branch": branch, "title": title, "body": body, "patch": patch,
-             "draft": draft})
+             "draft": draft, "base": base})
         return url
 
     def relate(self, repo, url, others):
@@ -212,22 +257,36 @@ class RecordingGitHub:
         self.pushes.append({"repo": repo, "branch": branch, "message": message, "patch": patch})
         return f"fake://pull/{repo.rsplit('/', 1)[-1]}/{branch}"
 
-    def _commit(self, repo, branch, parent, message, patch):
+    def commit_to(self, repo, branch, commit, message, patch):
+        with tempfile.TemporaryDirectory() as tmp:
+            _git("clone", "-q", "--no-checkout", os.path.abspath(self._with(repo, branch)), tmp)
+            _add(tmp, branch, commit, message, patch)
+        self.pushes.append({"repo": repo, "branch": branch, "message": message, "patch": patch})
+        return f"fake://tree/{repo.rsplit('/', 1)[-1]}/{branch}"
+
+    def _commit(self, repo, branch, parent, message, patch, base=None):
         if repo not in self._remotes:
             self._remotes[repo] = tempfile.mkdtemp()
             weakref.finalize(self, shutil.rmtree, self._remotes[repo], True)
             _git("clone", "-q", "--bare", "--no-hardlinks", "--", repo, self._remotes[repo])
         # what others have pushed to the repository since; a branch, so that clones below carry the commits
         _git("fetch", "-q", os.path.abspath(repo), "+HEAD:refs/heads/upstream-head", cwd=self._remotes[repo])
+        if base and _git("branch", "--list", base, cwd=repo):
+            _git("fetch", "-q", os.path.abspath(repo), f"+refs/heads/{base}:refs/heads/{base}", cwd=self._remotes[repo])
         with tempfile.TemporaryDirectory() as tmp:
             _git("clone", "-q", "--no-checkout", self._remotes[repo], tmp)
-            _git("read-tree", parent, cwd=tmp)
-            _git("apply", "--cached", "--binary", "--whitespace=nowarn", cwd=tmp,
-                 input=patch.encode("utf-8", "surrogateescape"))
-            tree = _git("write-tree", cwd=tmp)
-            new = _git("-c", "user.name=cloud-agent", "-c", "user.email=cloud-agent@example.invalid",
-                       "commit-tree", tree, "-p", parent, "-m", message, cwd=tmp)
-            _git("push", "-q", "--force", "origin", f"{new}:refs/heads/{branch}", cwd=tmp)
+            _add(tmp, branch, parent, message, patch, "--force")
+
+
+def _add(clone, branch, parent, message, patch, *force):
+    """Commit the patch on top of parent and push it as the branch."""
+    _git("read-tree", parent, cwd=clone)
+    _git("apply", "--cached", "--binary", "--whitespace=nowarn", cwd=clone,
+         input=patch.encode("utf-8", "surrogateescape"))
+    tree = _git("write-tree", cwd=clone)
+    new = _git("-c", "user.name=cloud-agent", "-c", "user.email=cloud-agent@example.invalid",
+               "commit-tree", tree, "-p", parent, "-m", message, cwd=clone)
+    _git("push", "-q", *force, "origin", f"{new}:refs/heads/{branch}", cwd=clone)
 
 
 def _git(*args, cwd=None, input=None):

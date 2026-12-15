@@ -8,6 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import insights
 from .loop import COMPACT_AT, WINDOW, NeedsPerson
 
 TIMEOUT = 300
@@ -85,7 +86,8 @@ class OpenAIProvider:
         for attempt in range(RETRIES):
             retry_after = None
             try:
-                return self._once(request)
+                with insights.timed("provider", "complete", urllib.parse.urlsplit(self.url).hostname):
+                    return self._once(request)
             except urllib.error.HTTPError as error:
                 # redact before shortening, or a key lying across the cut survives in part
                 with error:

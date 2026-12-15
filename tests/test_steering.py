@@ -82,8 +82,9 @@ class SteeringTest(unittest.TestCase):
         self.assertEqual(last[-1]["role"], "user")
         self.assertEqual([m["role"] for m in last[-3:-1]], ["tool", "tool"])  # every call answered first
 
-    def test_a_message_during_a_command_waits_for_its_result(self):
-        provider = Gated([base.NO_TESTS, base.call("run_command", command="sleep 2"), base.say("ok")], at=99)
+    def test_a_message_during_a_command_is_read_while_it_runs_on(self):
+        provider = Gated([base.NO_TESTS, base.call("run_command", command="sleep 20"), base.say("ok"),
+                          base.say("ok")], at=99)
         service, task_id = self.start(provider)
         deadline = time.monotonic() + 30
         while "run_command" not in str(service.events(task_id)) or \
@@ -92,8 +93,9 @@ class SteeringTest(unittest.TestCase):
             time.sleep(0.02)
         service.message(task_id, "hello")
         self.until(service, task_id, "no_changes")
-        roles = [m["role"] for m in provider.seen[-1]]
+        roles = [m["role"] for m in provider.seen[2]]
         self.assertEqual(roles[-3:], ["assistant", "tool", "user"])
+        self.assertIn("background as job 1", provider.seen[2][-2]["output"])
 
     def during_the_tests(self, *replies):
         provider = Gated([base.call("declare_tests", command="sleep 3"), *replies], at=99)

@@ -26,7 +26,7 @@ class Clock:
 
 class LiveViewTest(unittest.TestCase):
     setUp = base.TaskServiceTest.setUp
-    ask = test_web.WebTest.ask
+    ask, introduce = test_web.WebTest.ask, test_web.WebTest.introduce
 
     def start(self):
         self.clock = Clock()
@@ -39,6 +39,7 @@ class LiveViewTest(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
+        self.introduce(ALICE, BOB)
         self.id = self.service.submit(str(self.repo), "Greet", creator=ALICE)
         self.api = f"/api/tasks/{self.id}"
 
@@ -142,7 +143,7 @@ class LiveViewTest(unittest.TestCase):
         host = f"127.0.0.1:{self.server.server_port}"
         connection.sendall((f"GET /terminal/{self.id}/ws HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\n"
                             f"Connection: Upgrade\r\nSec-WebSocket-Key: {base64.b64encode(b'k' * 16).decode()}\r\n"
-                            f"Origin: {origin or 'http://' + host}\r\nTailscale-User-Login: {user}\r\n\r\n").encode())
+                            f"Origin: {origin or 'http://' + host}\r\nCookie: session={self.server.sessions.start(user)}\r\n\r\n").encode())
         return connection
 
     def test_the_terminal_runs_commands_for_the_creator_from_this_site_only(self):

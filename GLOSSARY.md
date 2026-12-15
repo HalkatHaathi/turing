@@ -1,12 +1,20 @@
 # Cloud Coding Agent
 
-A tool for a small team: hand it a repository and a task, watch it work, get a pull request.
+A tool for a small invited team: hand it a repository and a task, watch it work, get a pull request.
 
 ## Language
 
 **Task**:
 A plain-text request against a **Primary repository** and any **Attached repositories**, whose intended outcome is a pull request in each repository it changes.
 _Avoid_: Job, ticket, prompt
+
+**Question**:
+A request about a repository's code that is answered by reading it. Nothing is changed or run, it has no **Sandbox**, and it gets no pull request.
+_Avoid_: Ask task, query
+
+**Repository copy**:
+The **Host**'s own up-to-date copy of a repository, shared by everything that needs its code. Nothing is ever changed or run in it.
+_Avoid_: Mirror, cache, shared sandbox
 
 **Primary repository**:
 The repository a **Task** is about: its title, follow-ups and status come from it.
@@ -29,11 +37,19 @@ The isolated environment on the **Host** in which a **Task**'s code is read, cha
 _Avoid_: VM, cloud, workspace
 
 **Host**:
-The team member's own computer that runs the service everyone connects to.
-_Avoid_: Cloud layer, server
+The cloud server that runs the service everyone signs in to.
+_Avoid_: Cloud layer, machine
+
+**Owner**:
+The **Teammate** who started a **Task**. Only they can continue it, steer it, or open its **Sandbox**; everyone invited may watch it.
+_Avoid_: Creator, user
+
+**Invite**:
+An email address a **Teammate** has allowed to watch their **Tasks**. It is one-way and not passed on: it lets that person watch the inviter's Tasks, nothing more. For a person who has never signed in, an **Invite** is also what lets them in the first time.
+_Avoid_: Account, signup, share link
 
 **Teammate**:
-A person other than the **Host** owner who submits and watches **Tasks** on the **Host**.
+A person who signs in with their own GitHub login (after an **Invite**, or as one of the first people the **Host** is set up for) and submits and watches **Tasks** on the **Host**.
 _Avoid_: Customer, user account
 
 **Live view**:
@@ -102,3 +118,35 @@ _Avoid_: Integration, plugin
 **Provider**:
 The model service a person chooses to power the **Agent loop**, with their API key and, if needed, its base URL.
 _Avoid_: Model, vendor
+
+**Task outcome**:
+How a **Task** ended, judged by what became of its pull requests: merged without further human commits, merged after human commits, closed unmerged, left open, or failed before any pull request.
+_Avoid_: Result, success
+
+**Insights**:
+The figures about how the **Host** is used and how it is doing: cost, outcomes, failures and the health of what it connects to. Only metadata is counted, never what a **Task** says or contains.
+_Avoid_: Analytics, telemetry, dashboard
+
+**Task insights**:
+The **Insights** about one **Task** (cost, tokens, duration, errors, approvals, **Task outcome**), seen only by its **Owner**.
+_Avoid_: Task analytics, run report
+
+**Host insights**:
+The **Insights** about the whole **Host**: all **Tasks**, **Teammates**, **Sign-in sessions** and the health of what the **Host** connects to. Seen only by an **Admin**.
+_Avoid_: Admin dashboard, global metrics
+
+**Admin**:
+A **Teammate** the **Host** is set up to show **Host insights** to. Being one of the first people let in does not make someone an **Admin**.
+_Avoid_: Superuser, root
+
+**Sign-in session**:
+The period during which a **Teammate** stays signed in to the **Host**. Distinct from a **Task**'s run.
+_Avoid_: Session (alone), login
+
+**Alert rule**:
+A level a measure in the **Insights** must not cross for a set time, with the person it is sent to by Slack when it does.
+_Avoid_: Monitor, trigger
+
+**Failure log**:
+What failed, how often and why, kept on the **Host** for 30 days: the error message of a failed call or **Task** once it has been checked for personal or sensitive data, grouped by what failed. An **Owner** sees those of their own **Tasks**; an **Admin** sees all of them.
+_Avoid_: Logs (alone), error tracking

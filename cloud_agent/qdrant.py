@@ -4,19 +4,21 @@ import subprocess
 import urllib.error
 import urllib.request
 
+from . import insights
+
 # pinned: a new release may change the API
 IMAGE = "qdrant/qdrant:v1.15.0"
 NAME = "cloud-agent-qdrant"
 
 
-def start(key, port=6333, name=NAME):
+def start(key, port=6333, name=NAME, storage=None):
     """Run the container if it is not running: published on this computer's loopback, answering only with the key."""
     if subprocess.run(["docker", "ps", "-q", "-f", f"name=^{name}$"], capture_output=True, text=True).stdout.strip():
         return
     subprocess.run(["docker", "rm", "-f", name], capture_output=True)  # a stopped one may hold an older key
     subprocess.run(["docker", "run", "-d", "--name", name, "--restart", "unless-stopped",
                     "-p", f"127.0.0.1:{port}:6333", "-e", f"QDRANT__SERVICE__API_KEY={key}",
-                    "-v", f"{name}:/qdrant/storage", IMAGE], check=True, capture_output=True)
+                    "-v", f"{storage or name}:/qdrant/storage", IMAGE], check=True, capture_output=True)
 
 
 class Qdrant:
@@ -26,6 +28,10 @@ class Qdrant:
         self.url, self.key, self.collection, self._made = url.rstrip("/"), key, collection, False
 
     def _call(self, method, path, body=None):
+        with insights.timed("qdrant", method.lower()):
+            return self._request(method, path, body)
+
+    def _request(self, method, path, body=None):
         request = urllib.request.Request(
             f"{self.url}{path}", method=method, data=None if body is None else json.dumps(body).encode(),
             headers={"api-key": self.key, "Content-Type": "application/json"})

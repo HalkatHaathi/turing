@@ -10,6 +10,9 @@ import Editor from "./panes/Editor";
 import Terminal from "./panes/Terminal";
 import Browser from "./panes/Browser";
 import ContextPane from "./panes/ContextPane";
+import Background from "./panes/Background";
+import Branches from "./panes/Branches";
+import InsightsPane from "./panes/InsightsPane";
 
 function Changes() {
   const { task } = useLive();
@@ -22,7 +25,10 @@ const VIEW: Record<PaneId, () => React.ReactNode> = {
   terminal: () => <NeedsSandbox><Terminal /></NeedsSandbox>,
   browser: () => <NeedsSandbox><Browser /></NeedsSandbox>,
   changes: () => <Changes />,
+  branches: () => <Branches />,
   context: () => <ContextPane />,
+  background: () => <Background />,
+  insights: () => <InsightsPane />,
 };
 const components = Object.fromEntries(Object.entries(VIEW).map(([id, View]) => [id, () => <div className="h-full min-h-0"><View /></div>]));
 

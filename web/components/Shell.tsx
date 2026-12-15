@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDownUp, BookOpen, CalendarClock, CircleAlert, CircleDashed, CircleCheck, CircleX, Folder, GitPullRequest, LoaderCircle, Menu, MessageCircleQuestion, Pin, Plus, Search, Settings as Gear, SquareTerminal, X } from "lucide-react";
+import { ArrowDownUp, BookOpen, ChartNoAxesColumn, CalendarClock, CircleAlert, CircleDashed, CircleCheck, CircleX, Folder, GitPullRequest, LoaderCircle, Menu, MessageCircleQuestion, Pin, Plug, Plus, UserPlus, Search, Settings as Gear, SquareTerminal, Trash2, X } from "lucide-react";
 import { call, line, title, Task } from "@/lib/api";
 import { toneText } from "./bits";
 import Home from "./Home";
@@ -8,8 +8,11 @@ import Ask from "./Ask";
 import Review from "./Review";
 import Automations from "./Automations";
 import Context from "./Context";
+import { ConnectorsPage } from "./Connectors";
 import TaskView from "./TaskView";
 import Settings from "./Settings";
+import InvitesPage from "./Invites";
+import HostInsightsPage from "./HostInsights";
 
 // One page, routed by the hash, so the Python server only has to serve index.html.
 const route = () => (typeof location === "undefined" ? "/" : location.hash.slice(1) || "/");
@@ -22,7 +25,11 @@ const NAV = [
   { href: "#/ask", label: "Ask", icon: MessageCircleQuestion, match: (p: string) => p === "/ask" },
   { href: "#/review", label: "Review", icon: GitPullRequest, match: (p: string) => p === "/review" },
   { href: "#/automations", label: "Automations", icon: CalendarClock, match: (p: string) => p === "/automations" },
+  { href: "#/connectors", label: "Connectors", icon: Plug, match: (p: string) => p === "/connectors" },
+  { href: "#/invites", label: "Invites", icon: UserPlus, match: (p: string) => p === "/invites" },
 ];
+// only an Admin is shown this one
+const HOST = { href: "#/host", label: "Host insights", icon: ChartNoAxesColumn, match: (p: string) => p === "/host" };
 
 export default function Shell() {
   const [path, setPath] = useState("/");
@@ -31,6 +38,7 @@ export default function Shell() {
   const [query, setQuery] = useState(""), [searching, setSearching] = useState(false);
   const [sort, setSort] = useState<"created" | "updated">("updated"), [sorting, setSorting] = useState(false);
   const [pinned, setPinned] = useState<string[]>([]), [seen, setSeen] = useState<Record<string, number>>({});
+  const [me, setMe] = useState(""), [admin, setAdmin] = useState(false);
 
   useEffect(() => {
     const old = location.pathname.match(/^\/tasks\/([^/]+)$/); // links printed by the command line
@@ -42,8 +50,10 @@ export default function Shell() {
     return () => removeEventListener("hashchange", sync);
   }, []);
 
+  useEffect(() => { call<{ person: string; admin: boolean }>("GET", "/api/me").then((m) => { setMe(m.person); setAdmin(m.admin); }).catch(() => {}); }, []);
+
   useEffect(() => {
-    const load = () => call<Task[]>("GET", "/api/tasks").then(setTasks).catch(() => {});
+    const load = () => call<Task[]>("GET", "/api/tasks").then((all) => setTasks(all.filter((t) => !t.deleted))).catch(() => {});
     load();
     const timer = setInterval(load, 3000);
     return () => clearInterval(timer);
@@ -62,6 +72,12 @@ export default function Shell() {
     setPinned(next); localStorage.setItem("pinned", JSON.stringify(next));
   };
 
+  const remove = async (taskId: string) => {
+    try { await call("POST", `/api/tasks/${taskId}/delete`, {}); } catch (e) { return alert((e as Error).message); }
+    setTasks((all) => all?.filter((t) => t.id !== taskId) ?? null);
+    if (taskId === id) location.hash = "/";
+  };
+
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return (tasks ?? []).filter((t) => !q || `${t.request} ${t.repo}`.toLowerCase().includes(q))
@@ -75,13 +91,15 @@ export default function Shell() {
     return (
       <li key={t.id} className="group relative">
         <a href={`#/tasks/${t.id}`} aria-current={t.id === id ? "page" : undefined}
-          className={`block rounded-lg px-3 py-1.5 pr-9 ${t.id === id ? "bg-raised" : "hover:bg-raised/60"}`}>
+          className={`block rounded-lg px-3 py-1.5 pr-14 ${t.id === id ? "bg-raised" : "hover:bg-raised/60"}`}>
           <span className={`block truncate ${t.id === id ? "text-ink" : "text-ink/90"}`}>{t.kind === "ask" ? "Ask: " : ""}{title(t)}</span>
           <span className={`flex items-center gap-1.5 truncate text-xs ${toneText[l.tone]}`}><Icon size={12} className={`shrink-0 ${l.tone === "live" ? "animate-spin" : ""}`} aria-hidden />{l.text}</span>
         </a>
         {unread && <span aria-label="New activity" className="absolute right-3 top-3 size-1.5 rounded-full bg-ink group-hover:hidden" />}
         <button aria-label={pinned.includes(t.id) ? "Unpin" : "Pin"} aria-pressed={pinned.includes(t.id)} onClick={() => pin(t.id)}
-          className={`absolute right-1.5 top-2 hidden rounded-md p-1 text-faint hover:text-ink focus-visible:block group-hover:block ${pinned.includes(t.id) ? "!block text-ink" : ""}`}><Pin size={13} /></button>
+          className={`absolute right-7 top-2 hidden rounded-md p-1 text-faint hover:text-ink focus-visible:block group-hover:block ${pinned.includes(t.id) ? "!block text-ink" : ""}`}><Pin size={13} /></button>
+        <button aria-label={`Delete ${title(t)}`} title="Move to trash" onClick={() => remove(t.id)}
+          className="absolute right-1.5 top-2 hidden rounded-md p-1 text-faint hover:text-bad focus-visible:block group-hover:block"><Trash2 size={13} /></button>
       </li>);
   };
   const pinnedRows = shown.filter((t) => pinned.includes(t.id)), rest = shown.filter((t) => !pinned.includes(t.id));
@@ -97,7 +115,7 @@ export default function Shell() {
         <a href="#/" aria-label="New task" className={icon}><Plus size={16} /></a>
       </div>
       <ul className="flex flex-col gap-0.5">
-        {NAV.map((n) => (
+        {(admin ? [...NAV, HOST] : NAV).map((n) => (
           <li key={n.label}><a href={n.href} aria-current={n.match(path) ? "page" : undefined}
             className={`flex items-center gap-2.5 rounded-lg px-3 py-2 ${n.match(path) ? "bg-raised text-ink" : "text-dim hover:bg-raised/60 hover:text-ink"}`}>
             <n.icon size={16} aria-hidden />{n.label}</a></li>))}
@@ -143,6 +161,10 @@ export default function Shell() {
       </div>
       <a href="#/settings" aria-current={path === "/settings" ? "page" : undefined}
         className={`mt-2 flex items-center gap-2.5 rounded-lg px-3 py-2 ${path === "/settings" ? "bg-raised text-ink" : "text-dim hover:bg-raised/60 hover:text-ink"}`}><Gear size={16} aria-hidden />Settings</a>
+      {me && <form method="post" action="/auth/logout" className="mt-1 flex items-center justify-between px-3 py-1 text-xs text-dim">
+        <span className="truncate" title="Signed in with GitHub">{me}</span>
+        <button className="rounded px-1.5 py-0.5 hover:bg-raised/60 hover:text-ink">Sign out</button>
+      </form>}
     </nav>
   );
 
@@ -159,6 +181,9 @@ export default function Shell() {
           : path === "/ask" ? <Ask tasks={tasks ?? []} />
           : path === "/review" ? <Review tasks={tasks ?? []} />
           : path === "/automations" ? <Automations />
+          : path === "/invites" ? <InvitesPage />
+          : path === "/host" && admin ? <HostInsightsPage />
+          : path === "/connectors" ? <ConnectorsPage repos={[...new Set((tasks ?? []).map((t) => t.repo))]} />
           : path.startsWith("/context/") ? <Context key={path} repo={decodeURIComponent(path.slice(9))} />
           : <Home tasks={tasks} />}
       </main>

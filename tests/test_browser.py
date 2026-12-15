@@ -22,7 +22,7 @@ class Seeing(steering.Gated):
 class BrowserTest(unittest.TestCase):
     setUp = base.TaskServiceTest.setUp
     until = steering.SteeringTest.until
-    ask = test_web.WebTest.ask
+    ask, introduce = test_web.WebTest.ask, test_web.WebTest.introduce
 
     def start(self, replies, at=99, provider=Seeing):
         replies = [replies[0], base.call("load_tools", group="browser"), *replies[1:]]  # the browser is loaded on request
@@ -93,6 +93,7 @@ class BrowserTest(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
+        self.introduce()
         _, one, _ = self.ask("GET", f"/api/tasks/{task_id}")
         self.assertEqual((one["watch"], one["browser"]), (True, "agent"))
         self.assertFalse(self.ask("GET", f"/api/tasks/{task_id}", user="bob@example.test")[1]["watch"])

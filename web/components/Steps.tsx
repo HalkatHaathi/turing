@@ -26,6 +26,7 @@ export function steps(events: Ev[]): Step[] {
   const open = new Map<string, Edit>(); // the latest edit of each file, which a decision settles
   events.forEach((e, key) => {
     const note = (text: string) => out.push({ key, kind: "note", text });
+    if (e.type === "source") note(`Reading ${e.repo ? `${e.repo}, ` : ""}${e.branch} at ${String(e.commit).slice(0, 7)}${e.stale ? ` — GitHub could not be reached, so this is the copy from ${e.stale}` : ""}`);
     if (e.type === "browser_taken") note("You took over the browser");
     if (e.type === "browser_returned") note("You handed the browser back");
     if (e.type === "message" || e.type === "followup") out.push({ key, kind: "you", text: e.text });
@@ -56,7 +57,10 @@ export function steps(events: Ev[]): Step[] {
     else if (e.type === "context_outdated") note(`Context item “${e.title}” was ${e.change}: the agent was told what it had been given from it is outdated`);
     else if (e.type === "interrupted") note(e.reason ?? "Interrupted");
     else if (e.type === "feedback") note(e.text ?? "");
-    else if (e.type === "finished" && e.reason) note(e.reason);
+    else if (e.type === "job") note(`Command ${e.job} moved to the background: ${e.command}`);
+    else if (e.type === "job_ended") note(`Background command ${e.job} ${e.status === "done" ? `ended with exit code ${e.exit_code}` : e.status === "lost" ? "was lost with its Sandbox" : "was stopped"}`);
+    // an answer, or a reply that changed nothing, is already shown as the agent's words
+    else if (e.type === "finished" && e.reason && !out.some((s) => s.kind === "agent" && s.text === e.reason)) note(e.reason);
   });
   return out;
 }
@@ -82,6 +86,41 @@ export function Run({ s, running }: { s: Step; running: boolean }) {
       <div className="mt-1 overflow-hidden rounded-lg border border-line bg-side font-mono text-xs">
         <pre className="max-h-60 overflow-auto px-3 py-2 whitespace-pre-wrap break-words">{s.body}</pre>
         {s.output !== undefined && <pre className="max-h-80 overflow-auto border-t border-line px-3 py-2 whitespace-pre-wrap break-words text-dim">{s.output || "(no output)"}</pre>}
+      </div>
+    </details>
+  );
+}
+
+// neighbouring tool steps become one block, so the conversation reads as words with the work folded between them
+export function grouped(list: Step[]): (Step | Step[])[] {
+  const out: (Step | Step[])[] = [];
+  for (const s of list) {
+    const last = out[out.length - 1];
+    if (s.kind === "run" && Array.isArray(last)) last.push(s);
+    else out.push(s.kind === "run" ? [s] : s);
+  }
+  return out;
+}
+
+const WORK: Record<string, [string, string]> = { run_command: ["Ran", "command"], read_file: ["Read", "file"], write_file: ["Wrote", "file"] };
+
+export function Runs({ runs, running }: { runs: Step[]; running: boolean }) {
+  if (runs.length === 1) return <Run s={runs[0]} running={running} />;
+  const counts = new Map<string, number>();
+  for (const s of runs) { const k = s.tool! in WORK ? s.tool! : "other"; counts.set(k, (counts.get(k) ?? 0) + 1); }
+  const summary = [...counts].map(([k, n]) => { const [verb, noun] = WORK[k] ?? ["Used", "other tool"]; return `${verb} ${n} ${noun}${n > 1 ? "s" : ""}`; })
+    .map((text, i) => i ? text[0].toLowerCase() + text.slice(1) : text).join(", ");
+  const now = runs[runs.length - 1], Icon = running ? LoaderCircle : SquareTerminal;
+  return (
+    <details className="group/all">
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md py-0.5 text-[13px] text-dim hover:text-ink [&::-webkit-details-marker]:hidden">
+        <Icon size={14} className={`shrink-0 ${running ? "animate-spin text-accent" : "text-faint"}`} aria-hidden />
+        <span className="shrink-0">{summary}</span>
+        {running && <span className="min-w-0 truncate font-mono text-xs text-faint">{now.body}</span>}
+        <ChevronRight size={13} className="shrink-0 text-faint group-open/all:rotate-90" aria-hidden />
+      </summary>
+      <div className="ml-[7px] mt-1 flex flex-col gap-1 border-l border-line pl-3">
+        {runs.map((s) => <Run key={s.key} s={s} running={running && s === now} />)}
       </div>
     </details>
   );

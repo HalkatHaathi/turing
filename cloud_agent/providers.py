@@ -80,6 +80,14 @@ class ProviderStore:
                                          (compact_at, 10, 50, "compaction starts between 10 and 50 percent")):
             if value is not None and not (type(value) is int and low <= value <= high):
                 raise ValueError(wanted)
+        if not key.strip():  # an edit that keeps the saved key
+            saved = self._execute("SELECT format, base_url, key FROM providers WHERE owner = ? AND name = ?",
+                                  (owner, name))
+            if saved:
+                # a saved key goes only where it already went, or changing the address would reveal it
+                if saved[0][:2] != (format, base_url.strip()):
+                    raise ValueError("enter the key again to change the format or base URL")
+                key = self._fernet.decrypt(saved[0][2]).decode()
         if not _NAME.fullmatch(name) or format not in FORMATS or not model.strip() or not key.strip():
             raise ValueError("give a name, a format (openai or anthropic), a model and a key")
         if base_url.strip() and not re.fullmatch(r"https?://[^\s\"'<>]+", base_url.strip()):
@@ -95,7 +103,7 @@ class ProviderStore:
         rows = self._execute('SELECT name, format, model, base_url, "window", compact_at FROM providers '
                              "WHERE owner = ? ORDER BY name", (owner,))
         return [{"name": n, "format": f, "model": m, "base_url": u, "window": w or window_of(m),
-                 "compact_at": c or 50} for n, f, m, u, w, c in rows]
+                 "compact_at": c or 50, "set_window": w, "set_compact_at": c} for n, f, m, u, w, c in rows]
 
     def remove(self, owner, name):
         self._execute("DELETE FROM providers WHERE owner = ? AND name = ?", (owner, name))
