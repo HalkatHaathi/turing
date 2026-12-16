@@ -18,7 +18,8 @@ function Rule({ rule, save, windowed }: { rule: AlertRule; save: (body: object) 
     if (Object.keys(body).length > 1) save(body);
   };
   return (
-    <li className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
+    <li className="relative flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
+      {/* relative: the sr-only labels are absolute, and would otherwise stretch the page past its scroll box */}
       <label className="flex min-w-0 flex-1 items-center gap-3">
         <input type="checkbox" checked={rule.enabled} disabled={edit && rule.level === null && level.trim() === ""} onChange={(e) => save({ id: rule.id, enabled: e.target.checked })} />
         <span>{rule.label}</span>
