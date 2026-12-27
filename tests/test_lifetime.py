@@ -168,6 +168,35 @@ class LifetimeTest(unittest.TestCase):
         service.follow_up(task_id, "two")
         self.valid(self.provider.asked[0][0])
 
+    def test_failed_work_carries_on_with_its_changes(self):
+        broken = []
+
+        class Fragile(LocalSandbox):
+            def run(self, command, timeout=120):
+                if "fall" in command:
+                    broken.append(True)
+                    raise SandboxLost("gone")
+                return super().run(command, timeout)
+
+        checkout = self.github.checkout
+
+        def closed_after_a_fall(repo, branch=None):
+            if broken:
+                raise ValueError("closed")
+            return checkout(repo, branch)
+
+        self.github.checkout = closed_after_a_fall
+        service, task_id = self.run_task(WRITE, call("run_command", command="fall"), sandbox=Fragile)
+        self.assertEqual(service.task(task_id)["status"], "failed", service.task(task_id))
+        broken.clear()
+        self.say_next(say("done"))
+        service.follow_up(task_id, "carry on")
+        self.assertEqual(service.task(task_id)["status"], "pull_request_opened", service.task(task_id))
+        [pr] = self.github.pull_requests
+        self.assertIn("+hello world", pr["patch"])
+        self.assertEqual(pr["title"], "Greet the world")
+        self.assertIn("ended before a pull request", self.asked_text())
+
     def test_saved_work_that_no_longer_fits_the_branch_is_dropped_not_stuck(self):
         service, task_id = self.opened()
         push = self.github.push
@@ -228,9 +257,9 @@ class LifetimeTest(unittest.TestCase):
         self.assertEqual(len(self.github.pushes), 2, service.task(task_id))
         self.assertNotIn("more.txt", self.github.pushes[1]["patch"])
 
-    def test_a_follow_up_needs_a_pull_request_and_a_task_at_rest(self):
-        service, task_id = self.run_task(say("nothing to do"))
-        with self.assertRaises(ValueError):
+    def test_a_follow_up_needs_a_task_at_rest_and_something_to_do(self):
+        service, task_id = self.run_task((81, WRITE), say("note"))
+        with self.assertRaises(ValueError):  # paused: it is continued instead
             service.follow_up(task_id, "more")
         service, task_id = self.opened()
         with self.assertRaises(ValueError):

@@ -24,6 +24,9 @@ TIMEOUT = 600
 MAX_BODY = 60000  # GitHub refuses bodies over 65536 characters
 
 
+MERGE_MESSAGE = "Merge the default branch into this Track (cloud-agent)"
+
+
 def _number(pr):
     return pr.get("number") or int(re.search(r"/pull/(\d+)", pr["html_url"]).group(1))
 
@@ -55,7 +58,7 @@ class GitHub:
         view.login = login
         return view
 
-    def copy(self, repo):
+    def copy(self, repo, branch=None):
         """{path, commit, branch, stale} of the Host's copy of the default branch, brought up to date.
 
         When GitHub cannot be reached, what the copy already holds is returned, with stale saying how old it is."""
@@ -63,7 +66,7 @@ class GitHub:
         try:
             # the copy is shared, so each person's own token must be able to read the repository first
             self._api("GET", f"/repos/{repo}", token)
-            return self._sync(repo, token)
+            return self._sync(repo, token, branch)
         except (OSError, RuntimeError) as error:
             path = self._path(repo)
             head = os.path.join(path, "HEAD")
@@ -179,11 +182,11 @@ class GitHub:
             self._local(tmp, "remote", "set-url", "origin", f"{self.git_url}/{repo}.git")
             yield tmp
 
-    def open_pull_request(self, repo, branch, commit, title, body, patch, draft=False, base=None):
+    def open_pull_request(self, repo, branch, commit, title, body, patch, draft=False, base=None, merged=None):
         """Apply the patch to the commit the work started from, push it as a branch and open a pull request."""
         token = self._token(repo)
         base = base or self._api("GET", f"/repos/{repo}", token)["default_branch"]
-        with self._commit(repo, token, commit, title, patch) as (clone, new):
+        with self._commit(repo, token, commit, title, patch, merged) as (clone, new):
             # forced, since an earlier attempt may have left this Task's own branch behind
             self._git(token, clone, "push", "-q", "--force", "origin", f"{new}:refs/heads/{branch}")
         request = {"title": title, "head": branch, "base": base, "body": body[:MAX_BODY], "draft": draft}
@@ -200,6 +203,36 @@ class GitHub:
                 raise
             request.update(draft=False, title=f"[Draft] {title}")
             return self._api("POST", f"/repos/{repo}/pulls", token, request)["html_url"]
+
+    def mark_ready(self, repo, branch):
+        """Take the open pull request of a branch out of draft; return its URL."""
+        token = self._token(repo)
+        pr, state = self._find_pull_request(repo, branch, token)
+        if state != "open":
+            raise ValueError(f"the pull request for {branch} is no longer open")
+        if pr.get("draft"):  # only GraphQL can do this
+            answer = self._api("POST", "/graphql", token, {
+                "query": "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){clientMutationId}}",
+                "variables": {"id": pr["node_id"]}})
+            if answer.get("errors"):
+                raise ValueError(f"GitHub did not mark it ready: {answer['errors'][0].get('message', '')[:200]}")
+        elif pr.get("title", "").startswith("[Draft] "):  # where the plan has no drafts, the title says so
+            self._api("PATCH", f"/repos/{repo}/pulls/{_number(pr)}", token, {"title": pr["title"][len("[Draft] "):]})
+        return pr["html_url"]
+
+    def merge_default(self, repo, branch):
+        """Have GitHub merge the default branch into a branch. Return (state, default branch, commit): state is
+        "current", "merged", or "conflict" with the default branch's commit, which is then in the Host's copy."""
+        token = self._token(repo)
+        default = self._api("GET", f"/repos/{repo}", token)["default_branch"]
+        try:
+            made = self._api("POST", f"/repos/{repo}/merges", token,
+                             {"base": branch, "head": default, "commit_message": MERGE_MESSAGE})
+        except _Refused as refused:
+            if refused.status != 409:
+                raise
+            return "conflict", default, self._sync(repo, token)["commit"]
+        return ("merged" if made else "current"), default, None
 
     def head(self, repo, branch=None):
         """The commit the default branch, or the named one, is at now."""
@@ -248,7 +281,8 @@ class GitHub:
             return {"state": state, "human_commits": 0}
         commits = self._api("GET", f"/repos/{repo}/pulls/{_number(pr)}/commits?per_page=100", token)
         return {"state": state, "human_commits": sum(
-            ((c.get("commit") or {}).get("author") or {}).get("email") != AUTHOR[1] for c in commits)}
+            ((c.get("commit") or {}).get("author") or {}).get("email") != AUTHOR[1]
+            and (c.get("commit") or {}).get("message") != MERGE_MESSAGE for c in commits)}
 
     def _find_pull_request(self, repo, branch, token):
         """(the pull request of a branch, its state), or (None, None)."""
@@ -259,13 +293,13 @@ class GitHub:
         pr = next((p for p in found if p.get("state", "open") == "open"), found[0])
         return pr, "open" if pr.get("state", "open") == "open" else "merged" if pr.get("merged_at") else "closed"
 
-    def relate(self, repo, url, others):
-        """List the other pull requests of one Task in this one's description, replacing an earlier list."""
+    def relate(self, repo, url, others, heading="Related pull requests"):
+        """List other pull requests in this one's description, replacing an earlier list under the same heading."""
         token = self._token(repo)
         number = re.search(r"/pull/(\d+)", url).group(1)
         body = self._api("GET", f"/repos/{repo}/pulls/{number}", token).get("body") or ""
-        body = body.split("\n\n## Related pull requests")[0]
-        body += "\n\n## Related pull requests\n" + "\n".join(f"- {other}" for other in others)
+        body = body.split(f"\n\n## {heading}")[0]
+        body += f"\n\n## {heading}\n" + "\n".join(f"- {other}" for other in others)
         self._api("PATCH", f"/repos/{repo}/pulls/{number}", token, {"body": body[:MAX_BODY]})
 
     def push(self, repo, branch, commit, message, patch):
@@ -277,15 +311,15 @@ class GitHub:
         self._add(repo, token, branch, commit, message, patch)
         return url
 
-    def commit_to(self, repo, branch, commit, message, patch):
+    def commit_to(self, repo, branch, commit, message, patch, merged=None):
         """The same onto a branch the person chose, with or without a pull request of its own."""
         token = self._token(repo)
-        self._add(repo, token, branch, commit, message, patch)
+        self._add(repo, token, branch, commit, message, patch, merged)
         return (self._open_pull_request_for(repo, branch, token)
                 or f"{self.git_url}/{repo}/tree/{urllib.parse.quote(branch)}")
 
-    def _add(self, repo, token, branch, commit, message, patch):
-        with self._commit(repo, token, commit, message, patch) as (clone, new):
+    def _add(self, repo, token, branch, commit, message, patch, merged=None):
+        with self._commit(repo, token, commit, message, patch, merged) as (clone, new):
             tip = self._git(token, clone, "rev-parse", f"origin/{branch}")
             if tip != commit:
                 same = self._git(token, clone, "rev-parse", f"{tip}^", f"{tip}^{{tree}}")
@@ -296,18 +330,20 @@ class GitHub:
             self._git(token, clone, "push", "-q", "origin", f"{new}:refs/heads/{branch}")
 
     @contextmanager
-    def _commit(self, repo, token, parent, message, patch):
-        """A scratch clone holding a new commit of the patch on top of parent."""
+    def _commit(self, repo, token, parent, message, patch, merged=None):
+        """A scratch clone holding a new commit of the patch on top of parent; with `merged`, a merge of the two."""
         with tempfile.TemporaryDirectory() as tmp:
             clone = os.path.join(tmp, "repo")
             # the patch goes into the index only: none of the repository's files are written on the Host,
             # whose filesystem may not tell apart names the repository does
             self._clone(repo, token, clone, "--no-checkout", "--filter=blob:none")
             self._git(token, clone, "read-tree", parent)
-            self._git(token, clone, "apply", "--cached", "--binary", "--whitespace=nowarn",
-                      input=patch.encode("utf-8", "surrogateescape"))
+            if patch:  # a merge may keep this side whole
+                self._git(token, clone, "apply", "--cached", "--binary", "--whitespace=nowarn",
+                          input=patch.encode("utf-8", "surrogateescape"))
             tree = self._git(token, clone, "write-tree")
-            yield clone, self._git(token, clone, "commit-tree", tree, "-p", parent, "-m", message)
+            second = ["-p", merged] if merged else []
+            yield clone, self._git(token, clone, "commit-tree", tree, "-p", parent, *second, "-m", message)
 
     def _open_pull_request_for(self, repo, branch, token):
         head = urllib.parse.quote(f"{repo.split('/')[0]}:{branch}", safe="")
@@ -336,7 +372,7 @@ class GitHub:
                      "X-GitHub-Api-Version": "2022-11-28"})
         try:
             with self.opener.open(request, timeout=60) as response:
-                return json.load(response)
+                return json.loads(response.read() or "null")  # some answers have no body
         except urllib.error.HTTPError as error:
             with error:
                 detail = error.read().decode(errors="replace").replace(credential, "[credential]")

@@ -129,7 +129,7 @@ export default function TaskView({ id }: { id: string }) {
           {grouped(list).map((s) => Array.isArray(s) ? <Runs key={s[0].key} runs={s} running={live && s[s.length - 1] === last && last.output === undefined} />
             : s.kind === "you" ? <p key={s.key} className="self-end max-w-[85%] rounded-2xl bg-side px-4 py-2.5 whitespace-pre-wrap">{s.text}</p>
             : s.kind === "agent" ? <Reply key={s.key} text={s.text!} />
-            : s.kind === "edits" ? <Edits key={s.key} s={s} live={live} act={act} />
+            : s.kind === "edits" ? <Edits key={s.key} s={s} live={live && !!task.mine} act={act} />
             : <p key={s.key} className="text-xs text-faint">{s.text}</p>)}
           {live && !task.pending_approval && !(last?.kind === "run" && last.output === undefined) && (
             <p role="status" className="flex items-center gap-2 text-[13px] text-dim"><LoaderCircle size={14} className="animate-spin text-accent" aria-hidden />
@@ -139,7 +139,7 @@ export default function TaskView({ id }: { id: string }) {
               <p className="flex items-center gap-2 font-medium"><ShieldAlert size={16} className="text-warn" aria-hidden />The agent wants to run a risky command</p>
               <pre className="my-3 overflow-x-auto rounded-lg bg-side px-3 py-2 font-mono text-[13px] whitespace-pre-wrap break-words">{task.pending_approval.command}</pre>
               <p className="mb-3 text-dim">{task.pending_approval.reason}</p>
-              <div className="flex gap-2"><Button primary onClick={async () => { if (task.status !== "paused" || await mayDiscard()) await act("approve", { allow: true }); }}>Approve</Button><Button onClick={async () => { if (task.status !== "paused" || await mayDiscard()) await act("approve", { allow: false }); }}>Reject</Button></div>
+              {task.mine && <div className="flex gap-2"><Button primary onClick={async () => { if (task.status !== "paused" || await mayDiscard()) await act("approve", { allow: true }); }}>Approve</Button><Button onClick={async () => { if (task.status !== "paused" || await mayDiscard()) await act("approve", { allow: false }); }}>Reject</Button></div>}
             </div>)}
           {task.pull_requests.map((p) => (
             <a key={p.url} href={p.url} target="_blank" rel="noreferrer" className="flex items-center gap-3 rounded-xl border border-line bg-surface p-3 hover:bg-raised">
@@ -152,7 +152,7 @@ export default function TaskView({ id }: { id: string }) {
       <footer className="px-4 pb-4 pt-2">
         <div className="mx-auto flex max-w-2xl flex-col gap-2">
           <Problem text={error} />
-          {task.status === "paused" && (
+          {task.mine && task.status === "paused" && (
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-dim">Paused. Pick a model and carry on:</span>
               <select aria-label="Model" className="h-9 rounded-lg bg-raised px-3" value={pick} onChange={(e) => setPick(e.target.value)}>
@@ -161,23 +161,23 @@ export default function TaskView({ id }: { id: string }) {
               <Button primary onClick={async () => { if (await mayDiscard() && await act("switch-provider", { name: pick })) await act("resume"); }}>Switch and continue</Button>
               <Button onClick={async () => { if (await mayDiscard()) await act("resume"); }}>Continue</Button>
             </div>)}
-          {(live || (finished && (task.kind === "ask" || task.pull_requests.length > 0))) && (
+          {task.mine && (live || finished) && (
             <form className="flex items-end gap-2 rounded-3xl border border-line bg-surface p-2.5" onSubmit={async (e) => { e.preventDefault(); if (!text.trim()) return;
               if (!live && !(await mayDiscard())) return;
               if (await act(live ? "message" : "follow-up", live ? { text } : { message: text })) setText(""); }}>
-              {live && task.mine && (
+              {live && (
                 <label className="grid size-9 shrink-0 cursor-pointer place-items-center rounded-full text-dim hover:bg-raised hover:text-ink focus-within:ring-1 focus-within:ring-line" title="Add a file only this Task will see. Files named .env or holding private keys are refused; secrets inside ordinary files are not detected.">
                   <input type="file" aria-label="Add a file for this Task" className="sr-only" onChange={async (e) => {
                     const file = e.target.files?.[0]; e.target.value = ""; if (file) await act("context", await readFile(file)); }} /><Plus size={19} aria-hidden /></label>)}
-              <textarea aria-label={live ? "Message the agent" : task.kind === "ask" ? "Follow-up question" : task.direct ? "More work on this branch" : "More work on this pull request"} rows={1} className="block max-h-60 min-w-0 flex-1 resize-none field-sizing-content bg-transparent px-1 py-1.5 outline-none placeholder:text-faint" value={text} onChange={(e) => setText(e.target.value)}
-                placeholder={live ? "Tell the agent something. It reads this before its next step." : task.kind === "ask" ? "Ask a follow-up question" : task.direct ? "Ask for more work on this branch" : "Ask for more work on this pull request"}
+              <textarea aria-label={live ? "Message the agent" : task.kind === "ask" ? "Follow-up question" : task.direct ? "More work on this branch" : task.pull_requests.length ? "More work on this pull request" : "Carry on with this task"} rows={1} className="block max-h-60 min-w-0 flex-1 resize-none field-sizing-content bg-transparent px-1 py-1.5 outline-none placeholder:text-faint" value={text} onChange={(e) => setText(e.target.value)}
+                placeholder={live ? "Tell the agent something. It reads this before its next step." : task.kind === "ask" ? "Ask a follow-up question" : task.direct ? "Ask for more work on this branch" : task.pull_requests.length ? "Ask for more work on this pull request" : "Tell the agent to carry on, or what to do differently"}
                 onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit(); }} />
               {live && <button type="button" aria-label="Stop" title="Stop" onClick={() => act("stop")} className="grid size-9 shrink-0 place-items-center rounded-full bg-raised hover:bg-line"><Square size={13} /></button>}
               <button aria-label="Send" className="grid size-9 shrink-0 place-items-center rounded-full bg-accent text-side hover:brightness-110 disabled:opacity-30" disabled={!text.trim()}><ArrowUp size={16} /></button>
             </form>)}
           <div className="flex items-center justify-end gap-1 px-2 text-[13px]">
             <span className="px-1.5">{task.provider}</span>
-            {live && <button className="h-7 rounded-md px-1.5 text-dim hover:bg-raised hover:text-ink" aria-pressed={task.mode === "review"} title={task.mode === "review" ? "You see each edit as it happens and can reject it" : "Edits are made without asking. Click to review each one"}
+            {live && task.mine && <button className="h-7 rounded-md px-1.5 text-dim hover:bg-raised hover:text-ink" aria-pressed={task.mode === "review"} title={task.mode === "review" ? "You see each edit as it happens and can reject it" : "Edits are made without asking. Click to review each one"}
               onClick={() => act("mode", { mode: task.mode === "review" ? "auto" : "review" })}>{task.mode === "review" ? "Review" : "Auto"}</button>}
             <button onClick={() => show("context")} aria-label={`Context ${Math.round(used * 100)}% full`} className="grid size-7 place-items-center rounded-md hover:bg-raised"
               title={`Context ${task.tokens.context.toLocaleString()} of ${(task.tokens.window ?? 0).toLocaleString()} tokens. So far ${compact(task.tokens.input)} in (${compact(task.tokens.cached)} cached), ${compact(task.tokens.output)} out`}>

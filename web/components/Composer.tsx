@@ -1,21 +1,27 @@
 "use client";
 import { useEffect, useState } from "react";
 import { ArrowUp, Plus, X } from "lucide-react";
-import { call, Provider, readFile } from "@/lib/api";
+import { call, Provider, readFile, Track } from "@/lib/api";
 import { Problem } from "./bits";
 
 // The rounded box on the home and Ask pages, with the repository and model on a quiet line under it.
-export default function Composer({ ask, heading, placeholder }: { ask?: boolean; heading: string; placeholder: string }) {
+// Inside a Project the repositories offered are the Project's own.
+export default function Composer({ ask, heading, placeholder, project }: { ask?: boolean; heading: string; placeholder: string; project?: { id: string; repos: string[]; tracks: Track[]; tasks: { id: string; repo: string; track: string; name: string }[] } }) {
   const [providers, setProviders] = useState<Provider[] | null>(null);
   const [repo, setRepo] = useState(""), [request, setRequest] = useState(""), [provider, setProvider] = useState("");
   const [review, setReview] = useState(false), [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const [attach, setAttach] = useState<string[]>([]), [extra, setExtra] = useState(""), [branch, setBranch] = useState("");
+  const [track, setTrack] = useState(""); // "" starts a new one
   const [direct, setDirect] = useState(false); // commit onto the chosen branch instead of asking to merge into it
   const [items, setItems] = useState<{ name: string; text?: string; data?: string }[]>([]);
   // what GitHub offers to pick from; null until known, and the person types instead where it cannot be asked
   const [repos, setRepos] = useState<string[] | null>(null);
   const [branches, setBranches] = useState<{ default: string; branches: string[] } | null>(null);
-  useEffect(() => { call<string[]>("GET", "/api/repos").then((r) => setRepos(r.length ? r : null)).catch(() => {}); }, []);
+  const own = project?.repos.join();
+  useEffect(() => {
+    if (project) return setRepos(project.repos);
+    call<string[]>("GET", "/api/repos").then((r) => setRepos(r.length ? r : null)).catch(() => {});
+  }, [own]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     setBranch(""); setDirect(false); setBranches(null);
     if (ask || !/^[\w.-]+\/[\w.-]+$/.test(repo)) return;
@@ -28,6 +34,11 @@ export default function Composer({ ask, heading, placeholder }: { ask?: boolean;
   // files are read here and sent as text: the server only gets the name as a label
   const pickFiles = async (files: FileList | null) => { if (files) setItems([...items, ...await Promise.all(Array.from(files).map(readFile))]); };
   const owner = repo.split("/")[0];
+  const tracks = project?.tracks.filter((t) => t.repo === repo) ?? [];
+  const earlier = project?.tasks.filter((t) => t.repo === repo) ?? [];
+  // the choice is "" (a new Track), a Track's id, or "needs:" and a Task's id
+  const needed = earlier.find((t) => `needs:${t.id}` === track);
+  const joined = needed?.track ?? (tracks.some((t) => t.id === track) ? track : "");
   const addExtra = () => {
     const name = extra.trim().replace(/^.*\//, "");
     if (extra.includes("/") && extra.split("/")[0] !== owner) return setError(`Attached repositories must belong to ${owner}.`);
@@ -35,13 +46,13 @@ export default function Composer({ ask, heading, placeholder }: { ask?: boolean;
   };
 
   useEffect(() => {
-    setRepo(localStorage.getItem("repo") ?? "");
+    setRepo(project ? project.repos[0] : localStorage.getItem("repo") ?? "");
     call<Provider[]>("GET", "/api/providers").then((p) => { setProviders(p); setProvider(p[0]?.name ?? ""); }).catch((e) => setError(e.message));
   }, []);
 
   const send = async () => {
     setBusy(true); setError(""); localStorage.setItem("repo", repo);
-    try { const { id } = await call<{ id: string }>("POST", "/api/tasks", { repo, request, provider, review: ask ? false : review, ask: !!ask, attach, items, from_branch: ask ? "" : branch.trim(), direct: !ask && direct && !!branch.trim() }); location.hash = `/tasks/${id}`; }
+    try { const { id } = await call<{ id: string }>("POST", "/api/tasks", { repo, request, provider, review: ask ? false : review, ask: !!ask, attach, items, from_branch: ask || joined ? "" : branch.trim(), direct: !ask && !project && direct && !!branch.trim(), project: project?.id, track: joined || null, needs: needed ? [needed.id] : [] }); location.hash = `/tasks/${id}`; }
     catch (e) { setError((e as Error).message); setBusy(false); }
   };
   const quiet = "h-7 rounded-md bg-transparent px-1.5 text-[13px] outline-none hover:bg-raised focus-visible:ring-1 focus-visible:ring-line";
@@ -77,7 +88,14 @@ export default function Composer({ ask, heading, placeholder }: { ask?: boolean;
         ) : <input aria-label="Attach repository" value={extra} onChange={(e) => setExtra(e.target.value)} placeholder="+ repo"
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addExtra(); } }} onBlur={() => extra && addExtra()}
           className={`${quiet} w-20 placeholder:text-faint`} />}
-        {!ask && (branches ? (
+        {tracks.length > 0 && (
+          <select aria-label="Track" value={needed ? track : joined} onChange={(e) => setTrack(e.target.value)} className={pick}
+            title="Tasks in one Track share a branch and a pull request, and run one at a time">
+            <option value="">new Track</option>
+            <optgroup label="Join a Track">{tracks.map((t) => <option key={t.id} value={t.id}>join: {t.name}</option>)}</optgroup>
+            <optgroup label="Wait for a Task to succeed">{earlier.map((t) => <option key={t.id} value={`needs:${t.id}`}>needs: {t.name}</option>)}</optgroup>
+          </select>)}
+        {!ask && !joined && (branches ? (
           <select aria-label="Start from branch" value={branch} onChange={(e) => setBranch(e.target.value)} className={pick}
             title="The branch to start from; the pull request asks to merge into it">
             <option value="">from {branches.default}</option>
@@ -85,7 +103,7 @@ export default function Composer({ ask, heading, placeholder }: { ask?: boolean;
           </select>
         ) : <input aria-label="Start from branch" value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="from branch" autoComplete="off"
           title="Start from this pushed branch instead of the default one; the pull request asks to merge into it" className={`${quiet} w-32 text-ink placeholder:text-faint`} />)}
-        {!ask && branch.trim() && (
+        {!ask && !project && branch.trim() && (
           <select aria-label="Where the work goes" value={direct ? "direct" : "pr"} onChange={(e) => setDirect(e.target.value === "direct")} className={pick}
             title="A pull request leaves the branch untouched until you merge; committing puts the agent's work straight onto it">
             <option value="pr">as a pull request</option>

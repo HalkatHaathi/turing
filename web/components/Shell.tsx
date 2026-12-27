@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import { ArrowDownUp, BookOpen, ChartNoAxesColumn, CalendarClock, CircleAlert, CircleDashed, CircleCheck, CircleX, Folder, GitPullRequest, LoaderCircle, Menu, MessageCircleQuestion, Pin, Plug, Plus, UserPlus, Search, Settings as Gear, SquareTerminal, Trash2, X } from "lucide-react";
-import { call, line, title, Task } from "@/lib/api";
+import { call, line, title, Project, Task } from "@/lib/api";
 import { toneText } from "./bits";
 import Home from "./Home";
 import Ask from "./Ask";
@@ -10,6 +10,7 @@ import Automations from "./Automations";
 import Context from "./Context";
 import { ConnectorsPage } from "./Connectors";
 import TaskView from "./TaskView";
+import { NewProject, ProjectPage } from "./Projects";
 import Settings from "./Settings";
 import InvitesPage from "./Invites";
 import HostInsightsPage from "./HostInsights";
@@ -39,6 +40,7 @@ export default function Shell() {
   const [sort, setSort] = useState<"created" | "updated">("updated"), [sorting, setSorting] = useState(false);
   const [pinned, setPinned] = useState<string[]>([]), [seen, setSeen] = useState<Record<string, number>>({});
   const [me, setMe] = useState(""), [admin, setAdmin] = useState(false);
+  const [projects, setProjects] = useState<Project[]>([]);
 
   useEffect(() => {
     const old = location.pathname.match(/^\/tasks\/([^/]+)$/); // links printed by the command line
@@ -53,7 +55,10 @@ export default function Shell() {
   useEffect(() => { call<{ person: string; admin: boolean }>("GET", "/api/me").then((m) => { setMe(m.person); setAdmin(m.admin); }).catch(() => {}); }, []);
 
   useEffect(() => {
-    const load = () => call<Task[]>("GET", "/api/tasks").then((all) => setTasks(all.filter((t) => !t.deleted))).catch(() => {});
+    const load = () => {
+      call<Task[]>("GET", "/api/tasks").then((all) => setTasks(all.filter((t) => !t.deleted))).catch(() => {});
+      call<Project[]>("GET", "/api/projects").then(setProjects).catch(() => {});
+    };
     load();
     const timer = setInterval(load, 3000);
     return () => clearInterval(timer);
@@ -122,6 +127,16 @@ export default function Shell() {
       </ul>
 
       <div className={head}>
+        <span>Projects</span>
+        <a href="#/projects/new" aria-label="New project" className={icon}><Plus size={14} /></a>
+      </div>
+      <ul className="max-h-40 shrink-0 overflow-y-auto">
+        {projects.filter((p) => !p.archived || path === `/projects/${p.id}`).map((p) => (
+          <li key={p.id}><a href={`#/projects/${p.id}`} aria-current={path === `/projects/${p.id}` ? "page" : undefined} title={p.goal}
+            className={`block truncate rounded-lg px-3 py-1.5 ${path === `/projects/${p.id}` ? "bg-raised text-ink" : "text-ink/90 hover:bg-raised/60"}`}>{p.goal.split("\n")[0]}</a></li>))}
+      </ul>
+
+      <div className={head}>
         <span>Recent</span>
         <span className="flex items-center gap-0.5">
           <button aria-label="Search tasks" aria-pressed={searching} onClick={() => { setSearching(!searching); setQuery(""); }} className={icon}><Search size={14} /></button>
@@ -177,6 +192,8 @@ export default function Shell() {
       <aside className={`${open ? "block" : "hidden"} min-h-0 bg-side md:block md:border-r md:border-line`}>{nav}</aside>
       <main className={`${open ? "hidden" : ""} min-h-0 min-w-0 md:block`}>
         {id ? <TaskView key={id} id={id} />
+          : path === "/projects/new" ? <NewProject />
+          : path.startsWith("/projects/") ? <ProjectPage key={path} id={path.slice(10)} />
           : path === "/settings" ? <Settings />
           : path === "/ask" ? <Ask tasks={tasks ?? []} />
           : path === "/review" ? <Review tasks={tasks ?? []} />

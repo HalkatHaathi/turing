@@ -2,6 +2,7 @@
 import http.client
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -9,11 +10,14 @@ import urllib.parse
 import urllib.request
 
 from . import insights
+from .failures import scrub
 from .loop import COMPACT_AT, WINDOW, NeedsPerson
 
 TIMEOUT = 300
 # quick retries for passing faults; longer ones are for the Task service to resume
 RETRIES = 4
+# how much of an answer an error is made from; `_clean` cuts it far shorter, after taking out what is private
+LONGEST = 2000
 # answers that stopped for these reasons are incomplete, however finished they read
 INCOMPLETE = ("length", "content_filter", "error")
 LOCAL = ("localhost", "127.0.0.1", "::1")
@@ -55,10 +59,10 @@ class OpenAIProvider:
         try:
             return self._complete(messages, tools)
         except NeedsPerson as error:
-            raise NeedsPerson(self._redact(str(error))) from None
-        except Exception as error:  # the one way out, so that no error can carry the key
-            raise RuntimeError(self._redact(str(error) if isinstance(error, RuntimeError)
-                                            else f"{type(error).__name__}: {error}")) from None
+            raise NeedsPerson(self._clean(str(error))) from None
+        except Exception as error:  # the one way out: everyone who can open the Task reads these
+            raise RuntimeError(self._clean(str(error) if isinstance(error, RuntimeError)
+                                           else f"{type(error).__name__}: {error}")) from None
 
     def _complete(self, messages, tools):
         body = {"model": self.model, "messages": [_to_openai(m) for m in messages]}
@@ -77,7 +81,7 @@ class OpenAIProvider:
                     **_usage(answer, ("prompt_tokens",), "completion_tokens",
                              lambda usage: (usage.get("prompt_tokens_details") or {}).get("cached_tokens"))}
         except (AttributeError, IndexError, KeyError, TypeError):
-            shown = self._redact(json.dumps(answer))[:500]
+            shown = self._redact(json.dumps(answer))[:LONGEST]
             raise RuntimeError(f"the Provider's answer could not be read: {shown}") from None
 
     def _post(self, body):
@@ -92,7 +96,7 @@ class OpenAIProvider:
                 # redact before shortening, or a key lying across the cut survives in part
                 with error:
                     answered = self._redact(error.read().decode(errors="replace"))
-                problem = f"the Provider answered {error.code}: {answered[:500]}"
+                problem = f"the Provider answered {error.code}: {answered[:LONGEST]}"
                 # a bad key or an empty balance: asking again cannot help
                 if error.code in (401, 402, 403) or "insufficient_quota" in answered:
                     raise NeedsPerson(problem) from None
@@ -131,6 +135,11 @@ class OpenAIProvider:
 
     def _redact(self, text):
         return text.replace(self.api_key, "[key]") if self.api_key else text
+
+    def _clean(self, text):
+        """An error fit for the conversation. The model's name stays: it says what to fix, yet looks like a repository."""
+        named = rf"(?<![\w/.-]){re.escape(self.model)}(?![\w/-])"
+        return scrub(re.sub(named, "\0", self._redact(text))).replace("\0", self.model)
 
 
 class AnthropicProvider(OpenAIProvider):
@@ -192,7 +201,7 @@ class AnthropicProvider(OpenAIProvider):
                     **_usage(answer, ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"),
                              "output_tokens", lambda usage: usage.get("cache_read_input_tokens"))}
         except (AttributeError, KeyError, TypeError):
-            shown = self._redact(json.dumps(answer))[:500]
+            shown = self._redact(json.dumps(answer))[:LONGEST]
             raise RuntimeError(f"the Provider's answer could not be read: {shown}") from None
 
 
@@ -228,7 +237,8 @@ def _to_openai(message):
     result = {"role": message["role"], "content": message["text"]}
     if message.get("tool_calls"):
         result["tool_calls"] = [{"id": c["id"], "type": "function", "function": {
-            "name": c["name"], "arguments": json.dumps(c["input"])}} for c in message["tool_calls"]]
+            "name": c["name"], "arguments": json.dumps(c["input"])}, **({"extra_content": c["extra"]} if c.get("extra") else {})}
+            for c in message["tool_calls"]]
     return result
 
 
@@ -240,8 +250,10 @@ def _from_openai(call, index):
         arguments = None
     if not isinstance(arguments, dict):
         arguments = {"unreadable_arguments": raw}  # the tool then fails and the model is told
+    # Gemini's thought signature: it refuses the next request unless each call is sent back with it
     return {"id": str(call.get("id") or f"call-{time.time_ns()}-{index}"),
-            "name": call["function"]["name"], "input": arguments}
+            "name": call["function"]["name"], "input": arguments,
+            **({"extra": call["extra_content"]} if call.get("extra_content") else {})}
 
 
 def read_env(path):

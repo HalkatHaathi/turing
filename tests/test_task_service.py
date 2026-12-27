@@ -207,7 +207,7 @@ class TaskServiceTest(unittest.TestCase):
         service, task_id = self.run_task(say("Nothing to do."))
         restarted = self.service()
         self.assertEqual(restarted.events(task_id), service.events(task_id))
-        self.assertEqual([e["type"] for e in restarted.events(task_id)], ["submitted", "attempt", "sandbox_ready", "reply", "tool_started", "no_tests", "tool_result",
+        self.assertEqual([e["type"] for e in restarted.events(task_id)], ["submitted", "attempt", "config", "sandbox_ready", "reply", "tool_started", "no_tests", "tool_result",
                           "reply", "verification", "finished"])
 
 

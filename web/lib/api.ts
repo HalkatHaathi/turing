@@ -4,8 +4,10 @@ export type Task = { branch: string | null; from_branch: string | null; direct: 
   pending_approval?: { id: string; command: string; reason: string } | null;
   deleted?: boolean; created: number; updated: number; kind: "task" | "ask"; added: number; removed: number;
   tokens: { input: number; output: number; cached: number; context: number; window: number | null; compactions: number };
-  attach: string[]; pull_requests: { repo: string; url: string; added: number; removed: number }[];
+  project?: string | null; track?: string | null; waiting?: boolean; needs?: string[]; dropped?: boolean; ready?: string[]; attach: string[]; pull_requests: { repo: string; url: string; added: number; removed: number }[];
 };
+export type Track = { id: string; repo: string; name: string };
+export type Project = { id: string; creator?: string; goal: string; repos: string[]; archived: boolean; mine: boolean };
 export type Automation = { id: string; name: string; repo: string; request: string; every_minutes: number; provider?: string; review: boolean; attach: string[] };
 export type Ev = { type: string; text?: string; output?: string; reason?: string; command?: string; status?: string;
   name?: string; path?: string; decision?: string; files?: Edit[]; tool_calls?: { id: string; name: string; input: Record<string, unknown> }[]; [k: string]: unknown };
@@ -42,13 +44,15 @@ export type Tone = "live" | "warn" | "ok" | "bad" | "dim";
 export function line(t: Task): { text: string; tone: Tone } {
   const many = t.pull_requests?.length > 1;
   const pr = many ? ` · ${t.pull_requests.length} PRs` : prNumber(t) ? ` · PR ${prNumber(t)}` : "";
+  if (t.dropped) return { text: "Dropped", tone: "dim" };
+  if (t.waiting && LIVE.includes(t.status)) return { text: "Waiting for its Track", tone: "dim" };
   if (t.pending_approval) return { text: "Waiting for approval", tone: "warn" };
   switch (t.status) {
     case "queued": return { text: "Queued", tone: "dim" };
     case "running": return { text: t.kind === "ask" ? "Looking" : "Working", tone: "live" };
     case "paused": return { text: "Paused", tone: "warn" };
     case "unfinished": return { text: "Unfinished", tone: "warn" };
-    case "pull_request_opened": return { text: t.direct ? `Committed to ${t.branch}${pr}` : `PR is ready${pr}`, tone: "ok" };
+    case "pull_request_opened": return { text: t.direct ? `Committed to ${t.branch}${pr}` : t.track && !t.ready?.length ? `PR is open${pr}` : `PR is ready${pr}`, tone: "ok" };
     case "draft_opened": return { text: `Draft PR${pr}`, tone: "ok" };
     case "answered": return { text: "Answered", tone: "ok" };
     case "failed": return { text: "Failed", tone: "bad" };

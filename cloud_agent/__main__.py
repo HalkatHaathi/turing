@@ -224,8 +224,8 @@ class _GitHubs:
     def push(self, repo, *args, **named):
         return self.of(repo).push(repo, *args, **named)
 
-    def copy(self, repo):
-        return self.of(repo).copy(repo)
+    def copy(self, repo, branch=None):
+        return self.of(repo).copy(repo, branch)
 
     def head(self, repo, branch=None):
         return self.of(repo).head(repo, branch)
@@ -245,14 +245,20 @@ class _GitHubs:
     def graph(self, repo, branches):
         return self.of(repo).graph(repo, branches)
 
+    def mark_ready(self, repo, branch):
+        return self.of(repo).mark_ready(repo, branch)
+
+    def merge_default(self, repo, branch):
+        return self.of(repo).merge_default(repo, branch)
+
     def pull_request_info(self, repo, branch):
         return self.of(repo).pull_request_info(repo, branch)
 
     def pull_request_state(self, repo, branch):
         return self.of(repo).pull_request_state(repo, branch)
 
-    def relate(self, repo, url, others):
-        return self.of(repo).relate(repo, url, others)
+    def relate(self, repo, url, others, **named):
+        return self.of(repo).relate(repo, url, others, **named)
 
     def unreachable(self, repos):
         return [refused for repo in repos for refused in self.of(repo).unreachable([repo])]

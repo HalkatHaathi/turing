@@ -24,6 +24,7 @@ from pathlib import Path
 
 from . import alerts as alerting, auth, host_insights, insights, repos
 from .people import People
+from .projects import MAX_GOAL, MAX_REPOS
 from .automations import EVERY
 from .connectors import ConnectorError
 from .context import BINARY, LOCK_FILES, SKIP_DIRS, TEXT_NAMES, TEXT_TYPES, task_scope
@@ -407,6 +408,8 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=None, public_url=N
                 task = service.task(task_id)
             except KeyError:
                 return None
+            if task["kind"] == "coordinator":  # reached through its Project, never as a Task
+                return None
             return task if people.can_watch(person, task["creator"]) else None
 
         def auth_route(self, url):
@@ -521,6 +524,32 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=None, public_url=N
             except ConnectorError as error:
                 return self.send(400, {"error": str(error)})
 
+        def project_route(self, parts, body, person):
+            """Create a Project, or change one of your own."""
+            found = None
+            if len(parts) == 3:
+                found = service.projects.get(parts[2])
+                if not found or not people.can_watch(person, found["creator"]):
+                    return self.send(404, {"error": "no such Project"})
+                if found["creator"] != person:
+                    return self.send(403, {"error": "only the person who created a Project can change it"})
+            listed = body.get("repos")
+            if listed is not None:
+                if not (isinstance(listed, list) and len(listed) <= MAX_REPOS
+                        and all(isinstance(r, str) and repo_ok(r.strip(), person) for r in listed)):
+                    return self.send(400, {"error": "give GitHub repositories you can read, as owner/name"})
+                listed = [r.strip() for r in listed]
+            archived = body.get("archived")
+            if archived is not None and not isinstance(archived, bool):
+                return self.send(400, {"error": "archived is true or false"})
+            try:
+                if found:
+                    service.projects.change(parts[2], body.get("goal"), listed, archived)
+                    return self.send(200, {"id": parts[2]})
+                return self.send(201, {"id": service.projects.add(person, body.get("goal"), listed)})
+            except ValueError as error:
+                return self.send(400, {"error": str(error)})
+
         def do_GET(self):
             url = urllib.parse.urlsplit(self.path)
             parts = url.path.strip("/").split("/")
@@ -620,6 +649,24 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=None, public_url=N
             if parts == ["api", "context"] and service.context:
                 repo = urllib.parse.parse_qs(url.query).get("repo", [""])[0]
                 return self.send(200, service.context.items(repo, person) if repo_ok(repo, person) and not repo.startswith("task:") else [])
+            if parts == ["api", "projects"]:
+                return self.send(200, [{**p, "mine": p["creator"] == person} for p in service.projects.list()
+                                       if people.can_watch(person, p["creator"])])
+            if parts[:2] == ["api", "projects"] and len(parts) == 4 and parts[3] == "events":
+                found = service.projects.get(parts[2])
+                if not found or not people.can_watch(person, found["creator"]):
+                    return self.send(404, {"error": "no such Project"})
+                seen = urllib.parse.parse_qs(url.query).get("after", ["0"])[0]
+                events = service.events(f"project-{parts[2]}")[int(seen) if seen.isdigit() else 0:]
+                return self.send(200, [_public(e) for e in events])
+            if parts[:2] == ["api", "projects"] and len(parts) == 3:
+                found = service.projects.get(parts[2])
+                if not found or not people.can_watch(person, found["creator"]):
+                    return self.send(404, {"error": "no such Project"})
+                shown, mine = service.project(parts[2]), found["creator"] == person
+                if not mine:  # cost is the Owner's alone, as for a Task's insights
+                    del shown["usd"], shown["unpriced"]
+                return self.send(200, {**shown, "mine": mine})
             if parts[:2] == ["api", "tasks"] and len(parts) == 2:
                 return self.send(200, [t for t in service.tasks() if people.can_watch(person, t["creator"])])
             if parts[:2] == ["api", "tasks"] and len(parts) in (3, 4):
@@ -865,6 +912,51 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=None, public_url=N
                     if not service.automations.remove(person, parts[2]):
                         return self.send(404, {"error": "no such schedule"})
                     return self.send(200, service.automations.list(person))
+                if parts[:2] == ["api", "projects"] and len(parts) == 4 and parts[3] == "say":
+                    found = service.projects.get(parts[2])
+                    if not found or not people.can_watch(person, found["creator"]):
+                        return self.send(404, {"error": "no such Project"})
+                    if found["creator"] != person:
+                        return self.send(403, {"error": "only the person who created a Project can talk to its Coordinator"})
+                    named = body.get("provider")
+                    if service.providers and not isinstance(named, str):
+                        return self.send(400, {"error": "choose one of your Providers"})
+                    try:
+                        service.say(parts[2], person, body.get("text"), provider=named, wait=False)
+                    except ValueError as error:
+                        return self.send(400, {"error": str(error)})
+                    return self.send(202, {})
+                if parts[:2] == ["api", "projects"] and len(parts) == 4 and parts[3] == "decide":
+                    found = service.projects.get(parts[2])
+                    if not found or not people.can_watch(person, found["creator"]):
+                        return self.send(404, {"error": "no such Project"})
+                    if found["creator"] != person:
+                        return self.send(403, {"error": "only the person who created a Project can approve its Tasks"})
+                    named, decisions = body.get("provider"), body.get("decisions")
+                    if service.providers and not isinstance(named, str):
+                        return self.send(400, {"error": "choose one of your Providers"})
+                    if not (isinstance(decisions, list) and len(decisions) <= 100 and all(
+                            isinstance(d, dict) and isinstance(d.get("id"), str) and isinstance(d.get("approve"), bool)
+                            and all(isinstance(d.get(k, ""), str) and len(d.get(k, "")) <= MAX_GOAL for k in ("brief", "track"))
+                            for d in decisions)):
+                        return self.send(400, {"error": "say which proposals to start and which to decline"})
+                    try:
+                        return self.send(201, service.decide(parts[2], person, decisions, provider=named))
+                    except ValueError as error:
+                        return self.send(400, {"error": str(error)})
+                if parts[:2] == ["api", "projects"] and len(parts) == 4 and parts[3] in ("ready", "update"):
+                    found = service.projects.get(parts[2])
+                    if not found or not people.can_watch(person, found["creator"]):
+                        return self.send(404, {"error": "no such Project"})
+                    if found["creator"] != person:
+                        return self.send(403, {"error": "only the person who created a Project can mark a Track ready"})
+                    try:
+                        act = service.ready_track if parts[3] == "ready" else service.update_track
+                        return self.send(200, act(parts[2], person, body.get("track")))
+                    except ValueError as error:
+                        return self.send(409, {"error": str(error)})
+                if parts[:2] == ["api", "projects"] and len(parts) <= 3:
+                    return self.project_route(parts, body, person)
                 if parts == ["api", "tasks"]:
                     repo, request = body.get("repo"), body.get("request")
                     if not (isinstance(repo, str) and isinstance(request, str) and request.strip()
@@ -876,6 +968,15 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=None, public_url=N
                     attach = _attached(repo.strip(), body.get("attach"), lambda f: repo_ok(f, person))
                     if attach is None:
                         return self.send(400, {"error": "attach repositories of the same owner, as names"})
+                    project = body.get("project") or None
+                    if project is not None and not isinstance(project, str):
+                        return self.send(400, {"error": "name the Project"})
+                    track = body.get("track") or None
+                    if track is not None and not isinstance(track, str):
+                        return self.send(400, {"error": "name the Track"})
+                    needs = body.get("needs") or []
+                    if not (isinstance(needs, list) and len(needs) <= 20 and all(isinstance(n, str) for n in needs)):
+                        return self.send(400, {"error": "name the Tasks to wait for"})
                     from_branch = body.get("from_branch") or None
                     if from_branch is not None and not isinstance(from_branch, str):
                         return self.send(400, {"error": "name the branch to start from"})
@@ -891,7 +992,8 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=None, public_url=N
                                                                     review=body.get("review") is True,
                                                                     ask=body.get("ask") is True, attach=attach,
                                                                     from_branch=from_branch and from_branch.strip(),
-                                                                    direct=body.get("direct") is True)})
+                                                                    direct=body.get("direct") is True,
+                                                                    project=project, track=track, needs=needs)})
                     except ValueError as error:
                         return self.send(400, {"error": str(error)})
                 if parts[:2] == ["api", "tasks"] and len(parts) == 4 and parts[3] == "context" and service.context:
@@ -909,7 +1011,7 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=None, public_url=N
                 if parts[:2] == ["api", "tasks"] and len(parts) == 4 and parts[3] in ("follow-up", "resume", "stop", "message",
                                                                               "switch-provider", "approve", "mode", "review", "browser",
                                                                               "file", "sandbox", "push-edits", "reload", "jobs",
-                                                                              "delete", "restore"):
+                                                                              "delete", "restore", "retry", "drop"):
                     task = self.sees(person, parts[2])
                     if not task:
                         return self.send(404, {"error": "no such Task"})
@@ -929,6 +1031,10 @@ def make_server(service, host="127.0.0.1", port=8080, repo_ok=None, public_url=N
                         return self.live(200, lambda: service.push_hand_edits(parts[2], person, version) or {})
                     elif parts[3] == "reload":
                         return self.live(200, lambda: service.browser_reload(parts[2], person) or {})
+                    elif parts[3] == "retry":
+                        service.retry(parts[2], wait=False)
+                    elif parts[3] == "drop":
+                        service.drop(parts[2])
                     elif parts[3] == "stop":
                         service.stop(parts[2])
                     elif parts[3] == "jobs":

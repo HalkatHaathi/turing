@@ -1,10 +1,22 @@
-# Cloud coding agent
+# Turing: a cloud coding agent
 
 Hand it a repository and a task, and get a pull request. Design: [docs/SPEC.md](docs/SPEC.md), terms: [GLOSSARY.md](GLOSSARY.md), decisions: [docs/adr/](docs/adr/), work: `.scratch/cloud-agent/issues/`.
 
+## Documentation
+
+The product is called **Turing**; in the code it is `cloud_agent`. Start with the [technical handbook](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/622593) on Confluence (access to the Atlassian site is needed).
+
+| Topic | Confluence pages |
+|---|---|
+| How it works | [Architecture](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/589826), [life of a Task](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/655361), [Agent loop](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/557058), [Sandboxes and security](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/655379), [storage and recovery](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/688129) |
+| Using and running it | [Running, configuring and deploying](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/589845), [HTTP API](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/655415), [tests and evals](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/688147), [glossary, decisions and known gaps](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/622611) |
+| Screens | [All screens and routes](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/655397): [sign-in](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/557076), [Home](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/720897), [Task](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/655433), [Ask](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/688165), [Review](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/622629), [Automations](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/557094), [Projects](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/589863), [Memory and Findings](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/688183), [Connectors](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/655451), [Invites](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/622647), [Settings](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/655469), [Host insights](https://baranamoy13.atlassian.net/wiki/spaces/~712020719065c4904249ec8106c25135fad512/pages/622665) |
+
+In the repository: [spec](docs/SPEC.md), [Projects spec](docs/SPEC-projects.md), [evals](docs/EVAL.md), [glossary](GLOSSARY.md), [decisions](docs/adr/), [deploy checklist](deploy/CHECKLIST.md), tickets in `.scratch/`.
+
 ## Status
 
-Done: tickets 01 (core flow), 02 (real model, OpenAI-compatible), 03 (Docker Sandbox), 04 (real pull requests), 05 (testing rules), 06 (surviving crashes) and 07 (time limits and follow-ups) 08 (queue) 09 (web app: submit and watch) 10 (stop and messages) 11 (choose a provider) and 12 (risky command approval).
+Done: tickets 01 (core flow), 02 (real model, OpenAI-compatible), 03 (Docker Sandbox), 04 (real pull requests), 05 (testing rules), 06 (surviving crashes) and 07 (time limits and follow-ups) 08 (queue) 09 (web app: submit and watch) 10 (stop and messages) 11 (choose a provider) and 12 (risky command approval). Since then: Ask, Context and Findings, Connectors, observability (Insights, alerts, Failure log, OTLP), Projects with shared Tracks, and evals.
 
 ## Run
 
@@ -91,6 +103,10 @@ The page is a Next.js + Tailwind app in `web/`, built to plain files in `cloud_a
 
 Stop ends a queued or working Task before its next step (a model call or command already under way finishes first); it ends as `stopped`, with no pull request. A message is read before the next step: calls the agent had not yet run are skipped, and it answers with the message in view. Both are for the Task's creator only.
 
+## Projects
+
+A Project is a goal and the repositories it may work in. Make one from the sidebar, then start Tasks on its page: they are ordinary Tasks, listed together with their pull requests and (to the Owner) their estimated total cost. An invited person can watch a Project; only its creator can change it, archive it or start Tasks in it. Each Task joins a Track, new or existing: a Track's Tasks share one branch and one draft pull request and run one at a time, while other Tracks run beside them. A paused Task keeps its Track until it is continued, stopped or trashed. A Task can instead wait for another: it joins that Task's Track and starts only once it has committed or found nothing to change; after any other ending it stays held until that Task succeeds or you stop it. The Project page also has a conversation with a Coordinator: it reads the Project's repositories and Tasks with your Provider, and changes and starts nothing itself. It proposes Tasks, each with a brief, a Track and what it needs; you edit, start or dismiss them, and nothing runs before that. Once you have talked to it, it also takes a turn by itself when a Task of the Project ends or pauses, to say what happened and propose what next. When a Task of a Project ends without a result, the Project page asks you to retry or drop it: what needs it stays held until you answer, and dropping it drops those too. A Task in a Track can attach repositories: each gets the Track's branch and draft pull request when first changed. A Task can need work from two Tracks: it joins one, has the other merged in before it starts, and its pull request says which to merge first. Update on a Track merges the default branch into it, as does marking it ready: GitHub does it where it merges cleanly, and on a conflict a Task resolves it and pushes a merge commit. A Track's pull request stays a draft until you say the Track is done: Mark ready on the Project page, or approve the Coordinator's proposal to. Invited people can read it ([spec](docs/SPEC-projects.md), tickets in `.scratch/projects/`).
+
 ## Review mode
 
 Tick *Review edits* when starting a Task (or switch it on and off while the Task works). The agent never waits: after each step that changes files, the page lists the edited files with lines added and removed, and says whether a file was written by the agent or by a command it ran. *Reject* puts that one file back as it was before the agent began (or removes it, if new), reruns the tests and tells the agent the result; *Accept* marks it reviewed. Edits nobody accepted stay in the work and are listed under "Not reviewed" in the pull request.
@@ -140,6 +156,8 @@ Ask for more work on an open pull request, which arrives as another commit on it
 ```
 
 The follow-up starts from the branch as it is now, including commits other people added, measures test failures there afresh, and never overwrites those commits. Unpushed work left by an earlier follow-up is carried over if it still applies, and dropped, with the agent told, if it does not. It is refused once the pull request is closed or merged. Its description and test report go into the commit message; the pull request's own description is not updated. From the command line this works for GitHub repositories only.
+
+A Task that ended without a pull request (failed, stopped, unfinished or with no changes) takes a follow-up too: a new Sandbox gets its conversation and saved file changes back, so the agent carries on instead of starting over.
 
 ## Testing rules
 

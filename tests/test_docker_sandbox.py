@@ -6,7 +6,9 @@ import http.server
 import subprocess
 import sys
 import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -24,6 +26,47 @@ def image_ready():
     except (OSError, subprocess.TimeoutExpired):
         return False
     return done.returncode == 0
+
+
+class ImageTest(unittest.TestCase):
+    """Needs no Docker: the commands are answered here."""
+
+    def start_together(self, build_code):
+        built, builds, all_asked = threading.Event(), [], threading.Barrier(4)
+        first = threading.local()
+
+        def docker(*args, **kwargs):
+            if args[0] == "build":
+                builds.append(1)
+                time.sleep(0.2)
+                if not build_code:
+                    built.set()
+                return subprocess.CompletedProcess(args, build_code, b"", b"no network")
+            missing = not built.is_set()
+            if not hasattr(first, "asked"):
+                first.asked = True
+                all_asked.wait(10)  # all four find it missing before anyone builds
+            return subprocess.CompletedProcess(args, int(missing), b"", b"")
+
+        def start():
+            try:
+                docker_sandbox._ensure_image()
+            except RuntimeError as error:
+                return str(error)
+
+        with mock.patch.object(docker_sandbox, "_docker", docker), ThreadPoolExecutor(4) as pool:
+            results = [f.result(20) for f in [pool.submit(start) for _ in range(4)]]
+            return len(builds), results
+
+    def test_sandboxes_starting_together_share_one_build(self):
+        builds, results = self.start_together(0)
+        self.assertEqual((builds, results), (1, [None] * 4))
+
+    def test_a_failed_build_is_shared_too_and_a_later_start_tries_again(self):
+        for _ in range(2):  # the second round is the later start: it builds once more
+            builds, results = self.start_together(1)
+            self.assertEqual(builds, 1)
+            self.assertTrue(all("no network" in r for r in results), results)
 
 
 @unittest.skipUnless(image_ready(), f"needs a running Docker with {IMAGE}")

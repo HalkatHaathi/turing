@@ -214,8 +214,10 @@ class RecordingGitHub:
         return {"default": default,
                 "lines": reading.graph(where, [r for r in refs if r != "refs/heads/upstream-head"])}
 
-    def copy(self, repo):
+    def copy(self, repo, branch=None):
         """A local repository is its own up-to-date copy."""
+        if branch and self._with(repo, branch) != repo:  # bring a pushed branch's commits where a clone finds them
+            _git("fetch", "-q", self._with(repo, branch), branch, cwd=repo)
         return {"path": repo, "commit": _git("rev-parse", "HEAD", cwd=repo),
                 "branch": _git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo), "stale": None}
 
@@ -235,11 +237,11 @@ class RecordingGitHub:
             _git("clone", "-q", "--no-hardlinks", *only, "--", source, tmp)
             yield tmp
 
-    def open_pull_request(self, repo, branch, commit, title, body, patch, draft=False, base=None):
+    def open_pull_request(self, repo, branch, commit, title, body, patch, draft=False, base=None, merged=None):
         if self.refuse_open.get(repo):
             raise self.refuse_open[repo].pop(0)
         url = f"fake://pull/{repo.rsplit('/', 1)[-1]}/{branch}"
-        self._commit(repo, branch, commit, title, patch, base)
+        self._commit(repo, branch, commit, title, patch, base, merged)
         # as GitHub does, opening again for a branch already holding a pull request updates that one
         self.pull_requests[:] = [p for p in self.pull_requests if not (p["repo"] == repo and p["branch"] == branch)]
         self.pull_requests.append(
@@ -247,24 +249,51 @@ class RecordingGitHub:
              "draft": draft, "base": base})
         return url
 
-    def relate(self, repo, url, others):
+    def mark_ready(self, repo, branch):
+        if self.pull_request_info(repo, branch)["state"] != "open":
+            raise ValueError(f"the pull request for {branch} is no longer open")
+        for pr in self.pull_requests:
+            if (pr["repo"], pr["branch"]) == (repo, branch):
+                pr["draft"] = False
+                return pr["url"]
+
+    def relate(self, repo, url, others, heading="Related pull requests"):
         for pr in self.pull_requests:
             if pr["url"] == url:
-                pr["body"] += "\n\n## Related pull requests\n" + "\n".join(f"- {other}" for other in others)
+                pr["body"] = pr["body"].split(f"\n\n## {heading}")[0]
+                pr["body"] += f"\n\n## {heading}\n" + "\n".join(f"- {other}" for other in others)
 
     def push(self, repo, branch, commit, message, patch):
         self._commit(repo, branch, commit, message, patch)
         self.pushes.append({"repo": repo, "branch": branch, "message": message, "patch": patch})
         return f"fake://pull/{repo.rsplit('/', 1)[-1]}/{branch}"
 
-    def commit_to(self, repo, branch, commit, message, patch):
+    def merge_default(self, repo, branch):
+        where = self._with(repo, branch)
+        default = _git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo)
+        theirs = _git("rev-parse", "HEAD", cwd=repo)
+        if where != repo:
+            _git("fetch", "-q", os.path.abspath(repo), "+HEAD:refs/heads/upstream-head", cwd=where)
+        with tempfile.TemporaryDirectory() as tmp:
+            _git("clone", "-q", "--branch", branch, "--", os.path.abspath(where), tmp)
+            if subprocess.run(["git", "merge-base", "--is-ancestor", theirs, "HEAD"], cwd=tmp).returncode == 0:
+                return "current", default, None
+            merged = subprocess.run(["git", "-c", "user.name=github", "-c", "user.email=github@example.invalid",
+                                     "merge", "-q", "--no-ff", "-m", "merge", theirs], cwd=tmp, capture_output=True)
+            if merged.returncode:
+                return "conflict", default, theirs
+            _git("push", "-q", "origin", branch, cwd=tmp)
+        return "merged", default, None
+
+    def commit_to(self, repo, branch, commit, message, patch, merged=None):
         with tempfile.TemporaryDirectory() as tmp:
             _git("clone", "-q", "--no-checkout", os.path.abspath(self._with(repo, branch)), tmp)
-            _add(tmp, branch, commit, message, patch)
+            _add(tmp, branch, commit, message, patch, merged=merged)
         self.pushes.append({"repo": repo, "branch": branch, "message": message, "patch": patch})
-        return f"fake://tree/{repo.rsplit('/', 1)[-1]}/{branch}"
+        return next((p["url"] for p in self.pull_requests if (p["repo"], p["branch"]) == (repo, branch)),
+                    f"fake://tree/{repo.rsplit('/', 1)[-1]}/{branch}")
 
-    def _commit(self, repo, branch, parent, message, patch, base=None):
+    def _commit(self, repo, branch, parent, message, patch, base=None, merged=None):
         if repo not in self._remotes:
             self._remotes[repo] = tempfile.mkdtemp()
             weakref.finalize(self, shutil.rmtree, self._remotes[repo], True)
@@ -275,17 +304,20 @@ class RecordingGitHub:
             _git("fetch", "-q", os.path.abspath(repo), f"+refs/heads/{base}:refs/heads/{base}", cwd=self._remotes[repo])
         with tempfile.TemporaryDirectory() as tmp:
             _git("clone", "-q", "--no-checkout", self._remotes[repo], tmp)
-            _add(tmp, branch, parent, message, patch, "--force")
+            if merged:
+                _git("fetch", "-q", os.path.abspath(repo), merged, cwd=tmp)
+            _add(tmp, branch, parent, message, patch, "--force", merged=merged)
 
 
-def _add(clone, branch, parent, message, patch, *force):
+def _add(clone, branch, parent, message, patch, *force, merged=None):
     """Commit the patch on top of parent and push it as the branch."""
     _git("read-tree", parent, cwd=clone)
-    _git("apply", "--cached", "--binary", "--whitespace=nowarn", cwd=clone,
-         input=patch.encode("utf-8", "surrogateescape"))
+    if patch:
+        _git("apply", "--cached", "--binary", "--whitespace=nowarn", cwd=clone,
+             input=patch.encode("utf-8", "surrogateescape"))
     tree = _git("write-tree", cwd=clone)
     new = _git("-c", "user.name=cloud-agent", "-c", "user.email=cloud-agent@example.invalid",
-               "commit-tree", tree, "-p", parent, "-m", message, cwd=clone)
+               "commit-tree", tree, "-p", parent, *(["-p", merged] if merged else []), "-m", message, cwd=clone)
     _git("push", "-q", *force, "origin", f"{new}:refs/heads/{branch}", cwd=clone)
 
 

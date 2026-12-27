@@ -21,7 +21,8 @@ _SECRETS = re.compile(
     r"(?i)(?:bearer|basic|token|authorization[:=]?)\s+[A-Za-z0-9._~+/=-]{8,}"
     r"|\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}|\bgh[pousr]_[A-Za-z0-9]{16,}|\bgithub_pat_\w{16,}|\bxox[abprs]-[\w-]{8,}|\bxapp-[\w-]{8,}"
     r"|\bglc_[A-Za-z0-9+/=_-]{8,}|\bAKIA[0-9A-Z]{12,}|\beyJ[\w-]{8,}\.[\w-]{4,}(?:\.[\w-]*)?"
-    r"|(?i:(?:api[_-]?key|secret|password|passwd|token)\s*[=:]\s*)\S+")
+    r"|\b(?:sk|pk|rk)-[\w-]*(?:\.{3}|…)[\w-]*|[\w-]*\*{3,}[\w-]*"  # a key the service masked itself still shows its ends
+    r"|(?i:(?:api[_-]?key|secret|password|passwd|token)[\"']?\s*[=:]\s*)\S+")
 _URL = re.compile(r"\b([a-z][a-z0-9+.-]*)://(?:[^/\s@]*@)?([^/\s:?#]+)(?::\d+)?[^\s]*")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _PATH = re.compile(r"(?<![\w:])(?:~|\.{0,2})(?:/[\w.@+=,-]+){2,}/?")

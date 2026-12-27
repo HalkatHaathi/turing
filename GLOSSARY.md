@@ -6,7 +6,19 @@ A tool for a small invited team: hand it a repository and a task, watch it work,
 
 **Task**:
 A plain-text request against a **Primary repository** and any **Attached repositories**, whose intended outcome is a pull request in each repository it changes.
-_Avoid_: Job, ticket, prompt
+_Avoid_: Job, ticket, prompt, thread
+
+**Project**:
+A goal a person pursues over time, with one ongoing conversation with the **Coordinator** and the **Tasks** started for it by either of them.
+_Avoid_: Workspace, folder, epic
+
+**Coordinator**:
+The agent a person talks to in a **Project**. It plans the work, starts **Tasks** and reports on them; it never changes code itself.
+_Avoid_: Orchestrator, manager, lead agent
+
+**Track**:
+A group of related or dependent **Tasks** in a **Project** that share one branch and one pull request in each repository they change. Only one of its Tasks runs at a time.
+_Avoid_: Chain, epic, stream
 
 **Question**:
 A request about a repository's code that is answered by reading it. Nothing is changed or run, it has no **Sandbox**, and it gets no pull request.
@@ -41,7 +53,7 @@ The cloud server that runs the service everyone signs in to.
 _Avoid_: Cloud layer, machine
 
 **Owner**:
-The **Teammate** who started a **Task**. Only they can continue it, steer it, or open its **Sandbox**; everyone invited may watch it.
+The **Teammate** who started a **Task** or a **Project**. Only they can continue it, steer it, or open its **Sandbox**; everyone invited may watch it.
 _Avoid_: Creator, user
 
 **Invite**:

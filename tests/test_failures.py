@@ -26,6 +26,9 @@ class ScrubTest(unittest.TestCase):
                 ("key sk-ant-abc12345678 refused", ("sk-ant",)),
                 ("hash 3f2a9b8c7d6e5f4a3b2c1d0e9f8a7b6c", ("3f2a9b8c",)),
                 ("api_key=hunter2hunter2", ("hunter2",)),
+                ('{"api_key": "hunter2"}', ("hunter2",)),
+                ("Incorrect API key provided: sk-proj-****wxyz.", ("sk-", "wxyz")),
+                ("Incorrect API key provided: sk-ab...wxyz.", ("sk-", "wxyz")),
                 ("xoxb-1111111111-2222222222-fakefakefakefake", ("xoxb", "fakefake"))):
             self.assertFalse([h for h in hidden if h in scrub(text)], (text, scrub(text)))
 

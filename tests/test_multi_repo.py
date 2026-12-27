@@ -177,3 +177,75 @@ class MultiRepoWebTest(MultiRepoTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MultiRepoTrackTest(unittest.TestCase):
+    service = base.TaskServiceTest.service
+    setUp = MultiRepoTest.setUp
+
+    def edit(self, repo, text):
+        path = "repo/greeting.txt" if repo == "repo" else "lib/lib.txt"
+        return (declare("repo"), declare("lib"), call("write_file", path=path, content=text), say("done"))
+
+    def track(self, *replies):
+        """A Project over both repositories whose first Task changes only the primary one."""
+        service = self.service(*replies)
+        repos = [str(self.repo), str(self.lib)]
+        project = service.projects.add("me", "Ship it", repos)
+        first = service.submit(repos[0], "Greet", attach=repos[1:], creator="me", project=project)
+        self.assertEqual(service.task(first)["status"], "pull_request_opened", service.task(first))
+        second = service.submit(repos[0], "More", attach=repos[1:], creator="me", project=project,
+                                track=service.task(first)["track"])
+        return service, project, first, second
+
+    def shown(self, repo, branch, path):
+        there = self.github._remotes.get(str(repo), str(repo))  # a branch already there is committed to in place
+        return subprocess.run(["git", "show", f"{branch}:{path}"], cwd=there, capture_output=True,
+                              check=True).stdout.decode()
+
+    def test_a_later_task_commits_to_the_tracks_branch_and_drafts_one_in_an_untouched_repository(self):
+        service, project, first, second = self.track(
+            *self.edit("repo", "one\n"), declare("repo"), declare("lib"),
+            call("write_file", path="repo/extra.txt", content="two\n"),
+            call("write_file", path="lib/lib.txt", content="lib 2\n"), say("done"))
+        task = service.task(second)
+        self.assertEqual(task["status"], "pull_request_opened", task)
+        by_repo = {pr["repo"]: pr for pr in self.github.pull_requests}
+        self.assertEqual(len(self.github.pull_requests), 2)
+        self.assertEqual((by_repo[str(self.repo)]["branch"], by_repo[str(self.lib)]["branch"]),
+                         (f"agent/{first}", f"agent/{second}"))
+        self.assertEqual([p["draft"] for p in self.github.pull_requests], [True, True])
+        self.assertEqual(self.shown(self.repo, f"agent/{first}", "greeting.txt"), "one\n")
+        self.assertEqual(self.shown(self.repo, f"agent/{first}", "extra.txt"), "two\n")
+        urls = service.ready_track(project, "me", task["track"])
+        self.assertEqual(sorted(urls), sorted(pr["url"] for pr in self.github.pull_requests))
+        self.assertEqual([p["draft"] for p in self.github.pull_requests], [False, False])
+
+    def test_a_commit_that_fails_in_one_repository_does_not_lose_the_others(self):
+        def refuse(*args, **named):
+            raise RuntimeError("GitHub answered 403: protected branch")
+
+        def then():  # the second Task is about to work: the Track's branch turns out to be protected
+            self.github.commit_to = refuse
+            return declare("repo")
+
+        service, _, _, second = self.track(
+            *self.edit("repo", "one\n"), then, declare("lib"),
+            call("write_file", path="lib/lib.txt", content="lib 2\n"),
+            call("write_file", path="repo/extra.txt", content="two\n"), say("done"))
+        task = service.task(second)
+        self.assertEqual(task["status"], "paused", task)
+        self.assertIn("403", task["reason"])
+        saved = [e["repo"] for e in service.events(second) if e["type"] == "changes"]
+        self.assertEqual(set(saved), {str(self.repo), str(self.lib)})
+
+    def test_committing_to_a_branch_takes_attached_repositories_that_have_it(self):
+        for repo in (self.repo, self.lib):
+            subprocess.run(["git", "branch", "feature"], cwd=repo, check=True)
+        service = self.service(declare("repo"), declare("lib"),
+                               call("write_file", path="lib/lib.txt", content="lib 2\n"), say("done"))
+        task_id = service.submit(str(self.repo), "Greet", attach=[str(self.lib)], from_branch="feature", direct=True)
+        task = service.task(task_id)
+        self.assertEqual(task["status"], "pull_request_opened", task)
+        self.assertEqual(self.github.pull_requests, [])
+        self.assertEqual(self.shown(self.lib, "feature", "lib.txt"), "lib 2\n")

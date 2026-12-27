@@ -57,9 +57,12 @@ class Testing:
 
     def recall(self, events):
         """Take over what an earlier attempt established, from the Event log."""
+        delivered = False
         for event in events:
             if event["type"] == "followup":
-                self.required, self.outdated = set(), True
+                self.outdated = True
+                if delivered:  # carrying on unfinished work keeps what it had to make pass
+                    self.required = set()
             elif event["type"] == "baseline":
                 self.outdated = False
                 self.command, self.from_repository = event["command"], event["from_repository"]
@@ -74,6 +77,7 @@ class Testing:
                 self.saved = event["patch"]
             elif event["type"] == "dropped" or (event["type"] == "finished" and event.get("pull_request")):
                 self.saved, self.checks = "", {}  # on the branch now, or given up
+                delivered = delivered or event["type"] == "finished"
 
     def measure_again(self):
         """A follow-up is judged against the branch as it stands before its first change."""

@@ -10,6 +10,7 @@ from unittest import mock
 
 from cloud_agent.__main__ import main
 from cloud_agent.fakes import LocalSandbox
+from cloud_agent.loop import NeedsPerson
 from cloud_agent.provider import AnthropicProvider, OpenAIProvider, _wait, read_env
 from cloud_agent.service import TaskService
 
@@ -152,6 +153,20 @@ class ProviderTest(unittest.TestCase):
         self.assertIn("401", task["reason"])
         self.assertEqual(len(self.requests), 1)
         self.assertNotIn(KEY, json.dumps(service.events(task_id)))
+
+    def test_a_providers_error_reaches_the_conversation_without_what_is_private(self):
+        private = "ada@example.test, key sk-proj-****wxyz, org-Ab3dEf6hIj9kLm2nOp5q"
+        model = "acme/some-model-20250101"
+        for status, raised in ((400, RuntimeError), (401, NeedsPerson)):
+            for told in (f"{model} does not exist for {private}", f"{model} does not exist" + " " * 1000 + "x " * 60 + private):
+                self.responses[:] = [(status, {"error": {"message": told}})]
+                with self.assertRaises(raised) as caught:
+                    OpenAIProvider(KEY, model, self.url).complete([{"role": "user", "text": "hi"}], [])
+                shown = str(caught.exception)
+                self.assertIn(f"the Provider answered {status}", shown)
+                self.assertIn(f"{model} does not exist", shown)
+                for part in ("ada", "sk-proj", "wxyz", "Ab3dEf"):
+                    self.assertNotIn(part, shown)
 
     def test_an_empty_balance_pauses_the_task_at_once(self):
         for status, answer in ((402, {"error": "Insufficient credits"}),

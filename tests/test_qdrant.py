@@ -39,8 +39,9 @@ class QdrantTest(unittest.TestCase):
     def setUpClass(cls):
         cls.key = secrets.token_urlsafe(16)
         qdrant.start(cls.key, PORT, NAME)
-        cls.addClassCleanup(lambda: subprocess.run(["docker", "rm", "-f", "-v", NAME], capture_output=True))
+        # cleanups run last first: the volume cannot go while the container uses it
         cls.addClassCleanup(lambda: subprocess.run(["docker", "volume", "rm", NAME], capture_output=True))
+        cls.addClassCleanup(lambda: subprocess.run(["docker", "rm", "-f", "-v", NAME], capture_output=True))
         cls.url = f"http://127.0.0.1:{PORT}"
         deadline = time.monotonic() + 60
         while True:

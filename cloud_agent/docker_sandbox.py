@@ -139,14 +139,33 @@ _RUN = ('out=$(mktemp); timeout -s KILL "$2" bash -c "$1" >"$out" 2>&1 </dev/nul
         'head -c "$3" "$out"; rm -f "$out"; exit $code')
 
 
+_building, _failed = threading.Lock(), [0, None]  # how many builds failed, and why the last one did
+
+
+def _ensure_image():
+    """Build the image if it is missing: one Task builds, and those that start meanwhile share how it went."""
+    before = _failed[0]
+    if not _docker("image", "inspect", IMAGE).returncode:
+        return
+    with _building:
+        if _failed[0] != before:  # the build waited for failed; trying it once per waiting Task would take hours
+            raise _failed[1]
+        if not _docker("image", "inspect", IMAGE).returncode:
+            return
+        try:
+            _check(_docker("build", "-t", IMAGE, "-", input=DOCKERFILE.encode(), timeout=900))
+        except Exception as error:
+            _failed[:] = _failed[0] + 1, error
+            raise
+
+
 class DockerSandbox:
     def __enter__(self):
         with insights.timed("sandbox", "start"):
             return self._start()
 
     def _start(self):
-        if _docker("image", "inspect", IMAGE).returncode:
-            _check(_docker("build", "-t", IMAGE, "-", input=DOCKERFILE.encode(), timeout=900))
+        _ensure_image()
         _remove_abandoned()
         self.name = f"cloud-agent-{uuid.uuid4().hex[:12]}"
         try:
